@@ -14,7 +14,8 @@ import kotlin.math.sin
  *    (minimum-area bounding rectangle of the convex hull, i.e. rotating calipers).
  * 2. Packs the footprints with MaxRects (best-short-side-fit), trying each part both ways
  *    round when rotation is allowed, biggest parts first.
- * 3. Centres the whole group on the plate, the way Bambu Studio's arrange does.
+ * 3. Repeats the packing for many bin widths and keeps the most compact, square block,
+ *    then centres it on the plate, the way Bambu Studio's arrange does.
  */
 object Arranger {
 
@@ -24,52 +25,82 @@ object Arranger {
 
     private class Part(val obj: PlateObject, var rot: Float, var w: Float, var h: Float, var cx: Float, var cy: Float)
 
+    /** One packing attempt: where each part went (x, y, w, h incl. spacing) and how it was turned. */
+    private class Packing(val rects: Map<Part, FloatArray>, val turned: Set<Part>, val notFitting: Int,
+                          val w: Float, val h: Float)
+
     fun arrange(objects: List<PlateObject>, bedW: Float, bedD: Float, opt: Options): Result {
         if (objects.isEmpty()) return Result(objects, 0)
+        val sp = opt.spacing
         val parts = objects.map { o ->
             val rot = if (opt.allowRotation) bestRotation(o) else o.rotZ
             val (w, h, c) = footprint(o, rot)
             Part(o, rot, w, h, c.first, c.second)
         }.sortedByDescending { it.w * it.h }
 
-        val packer = MaxRects(bedW, bedD)
-        val sp = opt.spacing
-        val placedRects = HashMap<Part, FloatArray>()   // x, y, w, h (with spacing)
+        // MaxRects in a full-plate bin happily lays small parts out in one long row. Like Bambu Studio,
+        // we want a compact block in the middle, so pack into bins of many widths and keep the
+        // tightest, most square result that still fits everything.
+        val area = parts.sumOf { ((it.w + sp) * (it.h + sp)).toDouble() }.toFloat()
+        val widest = parts.maxOf { min(it.w, it.h) + sp }
+        val start = max(widest, kotlin.math.sqrt(area) * 0.9f).coerceAtMost(bedW + sp)
+        var best: Packing? = null
+        var bw = start
+        while (true) {
+            val binW = min(bw, bedW + sp)
+            val pk = pack(parts, binW, bedD + sp, sp, opt.allowRotation)
+            if (best == null || better(pk, best)) best = pk
+            if (binW >= bedW + sp) break
+            bw += max(2f, (bedW - start) / 40f)
+        }
+        val packing = best!!
+
+        // centre the packed group on the plate
+        val ox = (bedW - packing.w) / 2
+        val oy = (bedD - packing.h) / 2
+        val byId = HashMap<Long, PlateObject>()
+        for ((p, r) in packing.rects) {
+            var rot = p.rot; var cx = p.cx; var cy = p.cy
+            if (p in packing.turned) {
+                rot = (rot + 90f) % 360f
+                val f = footprint(p.obj, rot); cx = f.third.first; cy = f.third.second
+            }
+            val rx = r[0] + (r[2] - sp) / 2 + ox
+            val ry = r[1] + (r[3] - sp) / 2 + oy
+            byId[p.obj.id] = p.obj.copy(rotZ = rot, x = rx - cx, y = ry - cy)
+        }
+        return Result(objects.map { byId[it.id] ?: it }, packing.notFitting)
+    }
+
+    /** Fewer leftovers first, then the most compact block (longest side), then the smallest area. */
+    private fun better(a: Packing, b: Packing): Boolean {
+        if (a.notFitting != b.notFitting) return a.notFitting < b.notFitting
+        val la = max(a.w, a.h); val lb = max(b.w, b.h)
+        if (abs(la - lb) > 0.5f) return la < lb
+        return a.w * a.h < b.w * b.h
+    }
+
+    private fun pack(parts: List<Part>, binW: Float, binH: Float, sp: Float, allowRotation: Boolean): Packing {
+        val packer = MaxRects(binW, binH)
+        val rects = LinkedHashMap<Part, FloatArray>()
+        val turned = HashSet<Part>()
         var notFitting = 0
         for (p in parts) {
             var r = packer.insert(p.w + sp, p.h + sp)
-            var turned = false
-            if (opt.allowRotation) {
+            var turn = false
+            if (allowRotation && abs(p.w - p.h) > 0.5f) {
                 val r2 = packer.peek(p.h + sp, p.w + sp)
-                if (r2 != null && (r == null || r2.score < r.score)) { r = r2; turned = true }
+                if (r2 != null && (r == null || r2.score < r.score)) { r = r2; turn = true }
             }
             if (r == null) { notFitting++; continue }
-            if (turned) {
-                p.rot = (p.rot + 90f) % 360f
-                val f = footprint(p.obj, p.rot)
-                p.w = f.first; p.h = f.second; p.cx = f.third.first; p.cy = f.third.second
-            }
             packer.commit(r)
-            placedRects[p] = floatArrayOf(r.x, r.y, r.w, r.h)
+            rects[p] = floatArrayOf(r.x, r.y, r.w, r.h)
+            if (turn) turned += p
         }
-
-        // centre the packed group on the plate
-        val rects = placedRects.values
-        val minX = rects.minOfOrNull { it[0] } ?: 0f
-        val minY = rects.minOfOrNull { it[1] } ?: 0f
-        val maxX = rects.maxOfOrNull { it[0] + it[2] - sp } ?: 0f
-        val maxY = rects.maxOfOrNull { it[1] + it[3] - sp } ?: 0f
-        val ox = (bedW - (maxX - minX)) / 2 - minX
-        val oy = (bedD - (maxY - minY)) / 2 - minY
-
-        val byId = HashMap<Long, PlateObject>()
-        for ((p, r) in placedRects) {
-            // rect centre, minus where the rotated mesh's bbox centre sits relative to the object origin
-            val rx = r[0] + (r[2] - sp) / 2 + ox
-            val ry = r[1] + (r[3] - sp) / 2 + oy
-            byId[p.obj.id] = p.obj.copy(rotZ = p.rot, x = rx - p.cx, y = ry - p.cy)
-        }
-        return Result(objects.map { byId[it.id] ?: it }, notFitting)
+        // the group's size, without the trailing spacing
+        val w = (rects.values.maxOfOrNull { it[0] + it[2] } ?: sp) - sp
+        val h = (rects.values.maxOfOrNull { it[1] + it[3] } ?: sp) - sp
+        return Packing(rects, turned, notFitting, w, h)
     }
 
     // ------------------------------------------------------------------ footprint

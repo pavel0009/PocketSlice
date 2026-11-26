@@ -1,6 +1,7 @@
 package com.pavel.pocketslice.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,11 @@ import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.Rotate90DegreesCcw
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -81,7 +87,7 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
             PlateView(
                 renderer = renderer, mode = PlateRenderer.Mode.PREPARE,
                 bedWidth = m?.bedWidth ?: 256f, bedDepth = m?.bedDepth ?: 256f,
-                objects = state.objects, selectedId = state.selectedId,
+                objects = state.objects, selectedId = state.selectedId, selectedIds = state.selection,
                 objectColor = colorToInt(state.filamentColor),
                 toolpaths = null, minLayer = 0, maxLayer = Int.MAX_VALUE, hidden = emptySet(),
                 onSelect = vm::select, onMove = vm::moveObject,
@@ -94,20 +100,54 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
                 layFlat = transformOpen && transformTab == 3,
                 onLayFlat = { id, n -> vm.layFlat(id, n) },
                 onDragStart = vm::beginDrag,
+                onGrab = vm::ensureSelected,
             )
-            // undo / redo (top right)
-            Row(
-                Modifier.align(Alignment.TopEnd).padding(8.dp)
-                    .background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp),
+            // top right: undo / redo, and the multi-select controls underneath (never over the plate centre)
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(8.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", state.canUndo) { vm.undo() }
-                ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", state.canRedo) { vm.redo() }
+                Row(Modifier.background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp)) {
+                    ToolButton(Icons.AutoMirrored.Filled.Undo, "Undo", state.canUndo) { vm.undo() }
+                    ToolButton(Icons.AutoMirrored.Filled.Redo, "Redo", state.canRedo) { vm.redo() }
+                }
+                if (state.multiSelect) {
+                    Column(
+                        Modifier.background(BambuColors.Panel.copy(alpha = 0.95f), RoundedCornerShape(10.dp))
+                            .border(1.dp, BambuColors.Green, RoundedCornerShape(10.dp)).padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.size(30.dp).background(BambuColors.Green, RoundedCornerShape(50)), contentAlignment = Alignment.Center) {
+                            Text("${state.selection.size}", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        }
+                        ToolButton(Icons.Default.SelectAll, "Select all") { vm.selectAll() }
+                        ToolButton(Icons.Default.Deselect, "Select none", state.selection.isNotEmpty()) { vm.selectNone() }
+                        ToolButton(Icons.Default.Check, "Done") { vm.setMultiSelect(false) }
+                    }
+                }
             }
             PlateToolbar(state, vm, onImport, activeTool, selectTool, Modifier.align(Alignment.TopStart).padding(8.dp))
-            rotLabel?.let {
-                Text(it, fontSize = 22.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            rotLabel?.let { label ->
+                // Rotation labels look like "Y -10°": colour the axis letter like its ring, value in white.
+                val axisColor = when {
+                    label.startsWith("X ") && label.endsWith("°") -> androidx.compose.ui.graphics.Color(0xFFFF5A5A)
+                    label.startsWith("Y ") && label.endsWith("°") -> androidx.compose.ui.graphics.Color(0xFF5AE05A)
+                    label.startsWith("Z ") && label.endsWith("°") -> androidx.compose.ui.graphics.Color(0xFF5A9BFF)
+                    else -> null
+                }
+                val text = androidx.compose.ui.text.buildAnnotatedString {
+                    if (axisColor != null) {
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = axisColor)); append(label.take(1)); pop()
+                        append(label.drop(1))
+                    } else append(label)
+                }
+                Text(text, fontSize = 22.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = androidx.compose.ui.graphics.Color.White,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp)
-                        .background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
+                        .background(androidx.compose.ui.graphics.Color(0xE6000000), RoundedCornerShape(8.dp))
+                        .border(1.5.dp, axisColor ?: BambuColors.Green, RoundedCornerShape(8.dp))
                         .padding(horizontal = 14.dp, vertical = 6.dp))
             }
             if (transformOpen && transformTab == 4) {
@@ -200,23 +240,47 @@ private fun SettingsSheet(state: UiState, vm: AppViewModel, onDismiss: () -> Uni
 private fun PlateToolbar(
     state: UiState, vm: AppViewModel, onImport: () -> Unit, activeTool: Int, onTool: (Int) -> Unit, modifier: Modifier,
 ) {
+    // Collapsible, and only shows tools that make sense right now, so it covers as little of the plate as possible.
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    val has = state.objects.isNotEmpty()
+    val sel = state.selectedId != null || state.selection.isNotEmpty()
     Column(
-        modifier.background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp),
+        modifier.background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ToolButton(Icons.Default.Add, "Add") { onImport() }
-        ToolButton(Icons.Default.GridView, "Arrange", state.objects.isNotEmpty(), active = activeTool == 4) { onTool(4) }
-        ToolDivider()
-        val has = state.objects.isNotEmpty()
-        ToolButton(Icons.Default.OpenWith, "Move", has, active = activeTool == 1) { onTool(1) }
-        ToolButton(Icons.Default.Rotate90DegreesCcw, "Rotate", has, active = activeTool == 0) { onTool(0) }
-        ToolButton(Icons.Default.PhotoSizeSelectSmall, "Scale", has, active = activeTool == 2) { onTool(2) }
-        ToolButton(Icons.Default.VerticalAlignBottom, "Lay flat on a face", has, active = activeTool == 3) { onTool(3) }
-        ToolDivider()
-        val sel = state.selectedId != null
-        ToolButton(Icons.Default.ContentCopy, "Duplicate", sel) { vm.duplicateSelected() }
-        ToolButton(Icons.Default.Delete, "Delete", sel) { vm.deleteSelected() }
-        ToolButton(Icons.Default.DeleteSweep, "Clear plate", has) { vm.clearPlate() }
+        if (expanded) {
+            if (state.objects.size > 1) ToolButton(Icons.Default.SelectAll, "Select several objects", active = state.multiSelect) {
+                vm.setMultiSelect(!state.multiSelect)
+            }
+            if (has) {
+                ToolButton(Icons.Default.GridView, "Arrange", active = activeTool == 4) { onTool(4) }
+                ToolDivider()
+                ToolButton(Icons.Default.OpenWith, "Move", active = activeTool == 1) { onTool(1) }
+                ToolButton(Icons.Default.Rotate90DegreesCcw, "Rotate", active = activeTool == 0) { onTool(0) }
+                ToolButton(Icons.Default.PhotoSizeSelectSmall, "Scale", active = activeTool == 2) { onTool(2) }
+                ToolButton(Icons.Default.VerticalAlignBottom, "Lay flat on a face", active = activeTool == 3) { onTool(3) }
+                ToolDivider()
+                if (sel) {
+                    ToolButton(Icons.Default.ContentCopy, "Duplicate") { vm.duplicateSelected() }
+                    ToolButton(Icons.Default.Delete, "Delete") { vm.deleteSelected() }
+                }
+                ToolButton(Icons.Default.DeleteSweep, "Clear plate") { vm.clearPlate() }
+            }
+        } else {
+            // collapsed: keep the active tool and multi-select visible so you can still see what's on
+            if (state.multiSelect) ToolButton(Icons.Default.SelectAll, "Select several objects", active = true) { vm.setMultiSelect(false) }
+            when (activeTool) {
+                0 -> ToolButton(Icons.Default.Rotate90DegreesCcw, "Rotate", active = true) { onTool(0) }
+                1 -> ToolButton(Icons.Default.OpenWith, "Move", active = true) { onTool(1) }
+                2 -> ToolButton(Icons.Default.PhotoSizeSelectSmall, "Scale", active = true) { onTool(2) }
+                3 -> ToolButton(Icons.Default.VerticalAlignBottom, "Lay flat on a face", active = true) { onTool(3) }
+                4 -> ToolButton(Icons.Default.GridView, "Arrange", active = true) { onTool(4) }
+            }
+        }
+        if (has) ToolButton(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            if (expanded) "Hide tools" else "Show tools") { expanded = !expanded }
     }
 }
 
@@ -272,7 +336,7 @@ private fun SettingsSidebar(state: UiState, vm: AppViewModel, modifier: Modifier
         Panel("Objects (${state.objects.size})") {
             if (state.objects.isEmpty()) Text("No objects", color = BambuColors.TextDim, fontSize = 13.sp)
             state.objects.forEach { o ->
-                val sel = o.id == state.selectedId
+                val sel = o.id == state.selectedId || o.id in state.selection
                 Row(
                     Modifier.fillMaxWidth()
                         .background(if (sel) BambuColors.GreenDark.copy(alpha = 0.35f) else BambuColors.Panel, RoundedCornerShape(4.dp))

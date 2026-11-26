@@ -34,6 +34,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
 
     @Volatile var mode = Mode.PREPARE
     @Volatile var selectedId: Long? = null
+    @Volatile var selectedIds: Set<Long> = emptySet()
     @Volatile var objectColor = floatArrayOf(0.0f, 0.68f, 0.26f, 1f)
 
     // ---- rotation gizmo (Bambu Studio style rings: X red, Y green, Z blue)
@@ -238,7 +239,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
             val outside = isOutside(obj)
             val c = when {
                 outside -> floatArrayOf(0.9f, 0.35f, 0.3f, 1f)
-                obj.id == selectedId -> floatArrayOf(0.35f, 0.85f, 0.5f, 1f)
+                obj.id == selectedId || obj.id in selectedIds -> floatArrayOf(0.35f, 0.85f, 0.5f, 1f)
                 else -> objectColor
             }
             GLES30.glUniform4fv(uColor, 1, c, 0)

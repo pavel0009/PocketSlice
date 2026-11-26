@@ -28,6 +28,8 @@ class PlateSurfaceView(
     private val onLabel: (String?) -> Unit = {},
     private val onLayFlat: (Long, FloatArray) -> Unit = { _, _ -> },
     private val onDragStart: () -> Unit = {},
+    /** Select without toggling (long-press drag, lay-flat tap). */
+    private val onGrab: (Long) -> Unit = {},
 ) : GLSurfaceView(context) {
 
     // gizmo drag state
@@ -49,6 +51,13 @@ class PlateSurfaceView(
     private var lastX = 0f
     private var lastY = 0f
     private var pointers = 0
+    /** Set once a second finger touches; single-finger orbit stays off until every finger lifts. */
+    private var multiTouch = false
+    /** How far the current touch sequence has travelled (to tell a tap from a drag). */
+    private var travelled = 0f
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    /** Ignore single-frame jumps larger than this (finger swaps, palm touches). */
+    private val maxStep get() = width.coerceAtLeast(1) * 0.25f
 
     init {
         setEGLContextClientVersion(3)
@@ -71,7 +80,7 @@ class PlateSurfaceView(
             if (renderer.mode == PlateRenderer.Mode.PREPARE && renderer.layFlatMode) {
                 val hit = renderer.pickFace(e.x, e.y)
                 if (hit != null) {
-                    onSelect(hit.first)
+                    onGrab(hit.first)
                     onLayFlat(hit.first, hit.second)
                     performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                     return true
@@ -84,8 +93,12 @@ class PlateSurfaceView(
             return true
         }
 
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            renderer.resetView(); requestRender(); return true
+        // Reset the view only on a clean double tap: one finger, no dragging in between.
+        override fun onDoubleTapEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_UP && !multiTouch && travelled < touchSlop * 2) {
+                renderer.resetView(); requestRender()
+            }
+            return true
         }
 
         override fun onLongPress(e: MotionEvent) {
@@ -96,7 +109,7 @@ class PlateSurfaceView(
             movingId = hit.id
             moveOffsetX = hit.x - p[0]
             moveOffsetY = hit.y - p[1]
-            onSelect(hit.id)
+            onGrab(hit.id)
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         }
     })
@@ -106,27 +119,37 @@ class PlateSurfaceView(
         scale.onTouchEvent(e)
         gestures.onTouchEvent(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { lastX = e.x; lastY = e.y; pointers = 1 }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
-                pointers = e.pointerCount - if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) 1 else 0
+            MotionEvent.ACTION_DOWN -> { lastX = e.x; lastY = e.y; pointers = 1; multiTouch = false; travelled = 0f }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                pointers = e.pointerCount
+                multiTouch = true
+                movingId = null
                 lastX = avgX(e); lastY = avgY(e)
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // The lifting finger is still in the event: average only the ones that stay down,
+                // otherwise the next move sees a big jump and the view snaps.
+                pointers = e.pointerCount - 1
+                lastX = avgX(e, skip = e.actionIndex); lastY = avgY(e, skip = e.actionIndex)
             }
             MotionEvent.ACTION_MOVE -> {
                 val x = avgX(e); val y = avgY(e)
-                val dx = x - lastX; val dy = y - lastY
+                var dx = x - lastX; var dy = y - lastY
+                lastX = x; lastY = y
+                travelled += kotlin.math.abs(dx) + kotlin.math.abs(dy)
+                if (kotlin.math.abs(dx) > maxStep || kotlin.math.abs(dy) > maxStep) { dx = 0f; dy = 0f }
                 val id = movingId
                 if (id != null && e.pointerCount == 1) {
                     renderer.screenToBed(e.x, e.y)?.let { onMove(id, it[0] + moveOffsetX, it[1] + moveOffsetY) }
                 } else if (e.pointerCount >= 2) {
                     pan(dx, dy)
-                } else if (!scale.isInProgress) {
+                } else if (!scale.isInProgress && !multiTouch) {
                     renderer.yaw -= dx * 0.4f
                     renderer.pitch = (renderer.pitch + dy * 0.3f).coerceIn(-85f, 89f)
                 }
-                lastX = x; lastY = y
                 requestRender()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { movingId = null; pointers = 0 }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { movingId = null; pointers = 0; multiTouch = false }
         }
         return true
     }
@@ -234,6 +257,14 @@ class PlateSurfaceView(
         renderer.targetY += (-dx * ry + dy * uy) * k
     }
 
-    private fun avgX(e: MotionEvent): Float { var s = 0f; for (i in 0 until e.pointerCount) s += e.getX(i); return s / e.pointerCount }
-    private fun avgY(e: MotionEvent): Float { var s = 0f; for (i in 0 until e.pointerCount) s += e.getY(i); return s / e.pointerCount }
+    private fun avgX(e: MotionEvent, skip: Int = -1): Float {
+        var s = 0f; var n = 0
+        for (i in 0 until e.pointerCount) if (i != skip) { s += e.getX(i); n++ }
+        return if (n == 0) e.x else s / n
+    }
+    private fun avgY(e: MotionEvent, skip: Int = -1): Float {
+        var s = 0f; var n = 0
+        for (i in 0 until e.pointerCount) if (i != skip) { s += e.getY(i); n++ }
+        return if (n == 0) e.y else s / n
+    }
 }

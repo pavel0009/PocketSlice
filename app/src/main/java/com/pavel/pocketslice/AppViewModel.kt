@@ -80,7 +80,9 @@ data class UiState(
     val filamentColor: String = "#00AE42",
     val quick: QuickSettings = QuickSettings(),
     val objects: List<PlateObject> = emptyList(),
-    val selectedId: Long? = null,
+    val selectedId: Long? = null,           // primary selection (gizmos, fields)
+    val selection: Set<Long> = emptySet(),  // every selected object, including selectedId
+    val multiSelect: Boolean = false,       // tap adds/removes objects instead of replacing
     val slice: SliceState = SliceState.Idle,
     val engineAvailable: Boolean = false,
     val printer: PrinterConfig = PrinterConfig(),
@@ -205,7 +207,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val added = loaded.map {
                     PlateObject(nextId++, it.name, it.mesh.centeredAroundOrigin(), m.bedWidth / 2, m.bedDepth / 2)
                 }
-                _ui.update { it.copy(objects = it.objects + added, selectedId = added.lastOrNull()?.id, slice = SliceState.Idle,
+                _ui.update { it.copy(objects = it.objects + added, selectedId = added.lastOrNull()?.id,
+                    selection = setOfNotNull(added.lastOrNull()?.id), slice = SliceState.Idle,
                     tab = Tab.PREPARE) }
                 uris.forEach { rememberRecent(ctx, it) }
                 added.firstOrNull { maxOf(it.sizeX, it.sizeY) < 1f }?.let {
@@ -220,17 +223,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun select(id: Long?) = _ui.update { it.copy(selectedId = id) }
+    // ------------------------------------------------------------------ selection
 
-    fun moveObject(id: Long, x: Float, y: Float) = mutate(id) { it.copy(x = x, y = y) }
+    /** Tap: in multi-select mode toggles the object, otherwise selects just it (null clears). */
+    fun select(id: Long?) = _ui.update { s ->
+        when {
+            s.multiSelect && id != null -> {
+                val sel = if (id in s.selection) s.selection - id else s.selection + id
+                s.copy(selection = sel, selectedId = if (id in sel) id else sel.lastOrNull())
+            }
+            s.multiSelect -> s   // tapping empty plate keeps a multi-selection
+            else -> s.copy(selectedId = id, selection = setOfNotNull(id))
+        }
+    }
+
+    /** Make sure an object is selected (long-press drag, lay-flat tap) without toggling it off. */
+    fun ensureSelected(id: Long) = _ui.update { s ->
+        if (id in s.selection) s.copy(selectedId = id)
+        else if (s.multiSelect) s.copy(selection = s.selection + id, selectedId = id)
+        else s.copy(selection = setOf(id), selectedId = id)
+    }
+
+    fun setMultiSelect(on: Boolean) = _ui.update {
+        it.copy(multiSelect = on, selection = if (on) it.selection else setOfNotNull(it.selectedId))
+    }
+    fun selectAll() = _ui.update { s ->
+        s.copy(multiSelect = true, selection = s.objects.map { it.id }.toSet(), selectedId = s.selectedId ?: s.objects.firstOrNull()?.id)
+    }
+    fun selectNone() = _ui.update { it.copy(selection = emptySet(), selectedId = null) }
+
+    /** All selected object ids (falls back to the primary). */
+    private fun selIds(s: UiState = _ui.value): Set<Long> =
+        (s.selection + setOfNotNull(s.selectedId)).filter { id -> s.objects.any { it.id == id } }.toSet()
+
+    private fun mutateAll(ids: Set<Long>, f: (PlateObject) -> PlateObject) = _ui.update { s ->
+        s.copy(objects = s.objects.map { if (it.id in ids) f(it) else it }, slice = SliceState.Idle)
+    }
+
+    /** Dragging one selected object drags the whole selection with it. */
+    fun moveObject(id: Long, x: Float, y: Float) {
+        val s = _ui.value
+        val o = s.objects.firstOrNull { it.id == id } ?: return
+        val ids = selIds(s)
+        if (id in ids && ids.size > 1) {
+            val dx = x - o.x; val dy = y - o.y
+            mutateAll(ids) { it.copy(x = it.x + dx, y = it.y + dy) }
+        } else mutate(id) { it.copy(x = x, y = y) }
+    }
     fun rotateSelected(deg: Float) = rotateSelected('Z', deg)
 
     /** Z spins the object on the plate; X / Y tip it over (baked into the mesh, then dropped onto the bed). */
     fun rotateSelected(axis: Char, deg: Float) {
-        val id = _ui.value.selectedId ?: return
+        val ids = selIds()
+        if (ids.isEmpty()) return
         checkpoint()
-        if (axis.uppercaseChar() == 'Z') mutate(id) { it.copy(rotZ = ((it.rotZ + deg) % 360f + 360f) % 360f) }
-        else mutate(id) {
+        if (axis.uppercaseChar() == 'Z') mutateAll(ids) { it.copy(rotZ = ((it.rotZ + deg) % 360f + 360f) % 360f) }
+        else mutateAll(ids) {
             // The mesh lives in the object's frame (before its Z spin), so express the world X/Y axis there.
             val a = Math.toRadians(it.rotZ.toDouble())
             val c = kotlin.math.cos(a).toFloat(); val sn = kotlin.math.sin(a).toFloat()
@@ -244,13 +292,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Put the object on its largest flat face. */
     fun autoLayFlatSelected() {
-        val id = _ui.value.selectedId ?: return
+        val ids = selIds()
+        if (ids.isEmpty()) return
         checkpoint()
         viewModelScope.launch(Dispatchers.Default) {
-            val obj = _ui.value.objects.firstOrNull { it.id == id } ?: return@launch
-            val n = obj.mesh.bestFlatNormal()
-            val m = obj.mesh.layOn(n[0], n[1], n[2])
-            mutate(id) { it.copy(mesh = m) }
+            for (id in ids) {
+                val obj = _ui.value.objects.firstOrNull { it.id == id } ?: continue
+                val n = obj.mesh.bestFlatNormal()
+                val m = obj.mesh.layOn(n[0], n[1], n[2])
+                mutate(id) { it.copy(mesh = m) }
+            }
         }
     }
 
@@ -265,17 +316,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val m = _ui.value.machine ?: return
         setSelectedPosition(m.bedWidth / 2, m.bedDepth / 2)
     }
-    fun scaleSelected(s: Float) = _ui.value.selectedId?.let { id -> checkpoint("scale$id"); mutate(id) { it.copy(scale = s.coerceIn(0.01f, 100f)) } }
+    fun scaleSelected(s: Float) {
+        val ids = selIds()
+        if (ids.isEmpty()) return
+        checkpoint("scale" + ids.sorted().joinToString())
+        mutateAll(ids) { it.copy(scale = s.coerceIn(0.01f, 100f)) }
+    }
 
-    fun deleteSelected() = checkpoint().let { _ui.update { s -> s.copy(objects = s.objects.filter { it.id != s.selectedId }, selectedId = null, slice = SliceState.Idle) } }
-    fun clearPlate() { checkpoint(); _ui.update { it.copy(objects = emptyList(), selectedId = null, slice = SliceState.Idle) } }
+    fun deleteSelected() {
+        val ids = selIds()
+        if (ids.isEmpty()) return
+        checkpoint()
+        _ui.update { s -> s.copy(objects = s.objects.filter { it.id !in ids }, selectedId = null, selection = emptySet(), slice = SliceState.Idle) }
+    }
+    fun clearPlate() { checkpoint(); _ui.update { it.copy(objects = emptyList(), selectedId = null, selection = emptySet(), slice = SliceState.Idle) } }
 
     fun duplicateSelected() {
         val s = _ui.value
-        val o = s.objects.firstOrNull { it.id == s.selectedId } ?: return
+        val ids = selIds(s)
+        val originals = s.objects.filter { it.id in ids }
+        if (originals.isEmpty()) return
         checkpoint()
-        val copy = o.copy(id = nextId++, x = o.x + o.sizeX + 5f)
-        _ui.update { it.copy(objects = it.objects + copy, selectedId = copy.id, slice = SliceState.Idle) }
+        val copies = originals.map { o -> o.copy(id = nextId++, x = o.x + o.sizeX + 5f) }
+        _ui.update { it.copy(objects = it.objects + copies, selectedId = copies.last().id,
+            selection = copies.map { c -> c.id }.toSet(), slice = SliceState.Idle) }
         arrangeInternal()
     }
 
@@ -285,7 +349,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ undo / redo
 
-    private data class Snapshot(val objects: List<PlateObject>, val selectedId: Long?)
+    private data class Snapshot(val objects: List<PlateObject>, val selectedId: Long?, val selection: Set<Long> = emptySet())
     private val undoStack = ArrayDeque<Snapshot>()
     private val redoStack = ArrayDeque<Snapshot>()
     private var lastKey: String? = null
@@ -300,7 +364,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (key != null && key == lastKey && now - lastKeyTime < 1500) { lastKeyTime = now; return }
         lastKey = key; lastKeyTime = now
         val s = _ui.value
-        undoStack.addLast(Snapshot(s.objects, s.selectedId))
+        undoStack.addLast(Snapshot(s.objects, s.selectedId, s.selection))
         while (undoStack.size > 60) undoStack.removeFirst()
         redoStack.clear()
         _ui.update { it.copy(canUndo = true, canRedo = false) }
@@ -312,7 +376,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun undo() {
         val prev = undoStack.removeLastOrNull() ?: return
         val s = _ui.value
-        redoStack.addLast(Snapshot(s.objects, s.selectedId))
+        redoStack.addLast(Snapshot(s.objects, s.selectedId, s.selection))
         lastKey = null
         restore(prev)
     }
@@ -320,13 +384,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun redo() {
         val next = redoStack.removeLastOrNull() ?: return
         val s = _ui.value
-        undoStack.addLast(Snapshot(s.objects, s.selectedId))
+        undoStack.addLast(Snapshot(s.objects, s.selectedId, s.selection))
         lastKey = null
         restore(next)
     }
 
     private fun restore(snap: Snapshot) = _ui.update {
         it.copy(objects = snap.objects, selectedId = snap.selectedId?.takeIf { id -> snap.objects.any { o -> o.id == id } },
+            selection = snap.selection.filter { id -> snap.objects.any { o -> o.id == id } }.toSet(),
             slice = SliceState.Idle, canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
     }
 

@@ -239,7 +239,33 @@ fun TransformPanel(
                         }
                     }
                 }
-                Text("%.1f × %.1f × %.1f mm".format(obj.sizeX, obj.sizeY, obj.sizeZ), fontSize = 11.sp, color = BambuColors.TextDim)
+                // Drag to scale. Logarithmic, so 10%-50% gets as much room as 200%-1000%.
+                val lnMin = kotlin.math.ln(0.1f); val lnMax = kotlin.math.ln(10f)
+                androidx.compose.material3.Slider(
+                    value = kotlin.math.ln(obj.scale.coerceIn(0.1f, 10f)),
+                    onValueChange = { v ->
+                        var sc = kotlin.math.exp(v)
+                        sc = if (kotlin.math.abs(sc - 1f) < 0.04f) 1f else Math.round(sc * 100f) / 100f   // snap to 100%
+                        vm.scaleSelected(sc)
+                    },
+                    valueRange = lnMin..lnMax,
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = BambuColors.Green, activeTrackColor = BambuColors.Green,
+                        inactiveTrackColor = BambuColors.PanelRaised),
+                    modifier = Modifier.fillMaxWidth().height(36.dp),
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text("10%", fontSize = 10.sp, color = BambuColors.TextDim)
+                    Spacer(Modifier.weight(1f))
+                    Text("%.0f%%".format(obj.scale * 100), fontSize = 12.sp, color = Color.White,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text("1000%", fontSize = 10.sp, color = BambuColors.TextDim)
+                }
+                val m = state.machine
+                val tooBig = m != null && (obj.sizeX > m.bedWidth || obj.sizeY > m.bedDepth || obj.sizeZ > m.maxHeight)
+                Text("%.1f × %.1f × %.1f mm".format(obj.sizeX, obj.sizeY, obj.sizeZ) + if (tooBig) "  · too big for the plate" else "",
+                    fontSize = 11.sp, color = if (tooBig) BambuColors.Warning else BambuColors.TextDim)
             }
         }
     }

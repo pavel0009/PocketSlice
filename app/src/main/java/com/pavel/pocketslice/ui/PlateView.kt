@@ -26,6 +26,7 @@ fun PlateView(
     bedDepth: Float,
     objects: List<PlateObject>,
     selectedId: Long?,
+    selectedIds: Set<Long> = emptySet(),
     objectColor: Int,
     toolpaths: GcodeToolpaths?,
     minLayer: Int,
@@ -42,6 +43,7 @@ fun PlateView(
     layFlat: Boolean = false,
     onLayFlat: (Long, FloatArray) -> Unit = { _, _ -> },
     onDragStart: () -> Unit = {},
+    onGrab: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val select by rememberUpdatedState(onSelect)
@@ -51,9 +53,10 @@ fun PlateView(
     val label by rememberUpdatedState(onLabel)
     val lay by rememberUpdatedState(onLayFlat)
     val dragStart by rememberUpdatedState(onDragStart)
+    val grab by rememberUpdatedState(onGrab)
     val view = remember(renderer) {
         PlateSurfaceView(context, renderer, { select(it) }, { id, x, y -> move(id, x, y) },
-            { a, d -> rotating(a, d) }, { a, d -> commit(a, d) }, { label(it) }, { id, n -> lay(id, n) }, { dragStart() })
+            { a, d -> rotating(a, d) }, { a, d -> commit(a, d) }, { label(it) }, { id, n -> lay(id, n) }, { dragStart() }, { grab(it) })
     }
 
     DisposableEffect(view) {
@@ -67,6 +70,7 @@ fun PlateView(
         r.setBed(bedWidth, bedDepth)
         r.setObjects(objects)
         r.selectedId = selectedId
+        r.selectedIds = selectedIds
         r.gizmoEnabled = gizmo
         r.gizmoMode = gizmoMode
         r.layFlatMode = layFlat
