@@ -7,19 +7,40 @@ import java.io.File
 
 data class PresetRef(val name: String, val file: String, val extra: String = "", val color: String = "")
 
-data class MachinePreset(
+/** One printable machine variant (printer model + nozzle), e.g. "Bambu Lab A1 0.4 nozzle". */
+class MachinePreset(
     val name: String,
     val file: String,
-    val model: String,
+    val listsFile: String,
+    val vendor: String,          // profile folder: BBL, Creality, Voron, ...
+    val vendorName: String,      // display: "Bambu Lab", "Creality", ...
+    val model: String,           // printer_model, e.g. "Bambu Lab A1"
+    val modelId: String,         // Bambu model id, e.g. "N2S" (empty for others)
     val nozzle: String,
     val bedWidth: Float,
     val bedDepth: Float,
+    val bedOriginX: Float,
+    val bedOriginY: Float,
     val maxHeight: Float,
     val defaultProcess: String?,
     val defaultFilament: String?,
-    val processes: List<PresetRef>,
-    val filaments: List<PresetRef>,
-)
+    val gcodeFlavor: String,
+    val extruders: Int,
+    private val loadLists: (MachinePreset) -> Pair<List<PresetRef>, List<PresetRef>>,
+) {
+    private val lists by lazy { loadLists(this) }
+    val processes: List<PresetRef> get() = lists.first
+    val filaments: List<PresetRef> get() = lists.second
+    val isBambu: Boolean get() = vendor == "BBL"
+    override fun equals(other: Any?) = other is MachinePreset && other.name == name
+    override fun hashCode() = name.hashCode()
+    override fun toString() = name
+}
+
+data class PrinterModel(val vendor: String, val vendorName: String, val name: String, val modelId: String,
+                        val machines: List<MachinePreset>)
+
+data class PrinterVendor(val id: String, val name: String, val models: List<PrinterModel>)
 
 /**
  * The handful of settings shown in the quick panel, like Bambu Studio's
@@ -67,38 +88,61 @@ data class QuickSettings(
 /** Loads the flattened Bambu Studio system presets shipped in assets/profiles. */
 class ProfileRepository(private val context: Context) {
 
-    val machines: List<MachinePreset> by lazy { loadIndex() }
+    val vendors: List<PrinterVendor> by lazy { loadIndex() }
+    val machines: List<MachinePreset> by lazy { vendors.flatMap { v -> v.models.flatMap { it.machines } } }
 
-    private fun loadIndex(): List<MachinePreset> {
+    fun machine(name: String?): MachinePreset? = name?.let { n -> machines.firstOrNull { it.name == n } }
+    fun modelOf(m: MachinePreset): PrinterModel? =
+        vendors.firstOrNull { it.id == m.vendor }?.models?.firstOrNull { it.name == m.model }
+
+    private fun loadIndex(): List<PrinterVendor> {
         val root = JSONObject(readAsset("profiles/index.json"))
-        val arr = root.getJSONArray("machines")
-        return (0 until arr.length()).map { i ->
-            val m = arr.getJSONObject(i)
-            val area = m.optJSONArray("printable_area")
-            var w = 256f
-            var d = 256f
-            if (area != null) {
-                // ["0x0","256x0","256x256","0x256"]
-                val pts = (0 until area.length()).map { j ->
-                    area.getString(j).split("x").map { it.toFloat() }
-                }
-                w = pts.maxOf { it[0] } - pts.minOf { it[0] }
-                d = pts.maxOf { it[1] } - pts.minOf { it[1] }
-            }
-            MachinePreset(
-                name = m.getString("name"),
-                file = m.getString("file"),
-                model = m.optString("printer_model"),
-                nozzle = m.optString("nozzle", "0.4"),
-                bedWidth = w,
-                bedDepth = d,
-                maxHeight = m.optString("printable_height", "250").toFloatOrNull() ?: 250f,
-                defaultProcess = m.optString("default_print_profile").ifEmpty { null },
-                defaultFilament = m.optString("default_filament_profile").ifEmpty { null },
-                processes = refs(m.getJSONArray("processes"), "layer_height"),
-                filaments = refs(m.getJSONArray("filaments"), "type"),
-            )
+        val vs = root.getJSONArray("vendors")
+        return (0 until vs.length()).map { vi ->
+            val v = vs.getJSONObject(vi)
+            val vid = v.getString("id"); val vname = v.getString("name")
+            val ms = v.getJSONArray("models")
+            PrinterVendor(vid, vname, (0 until ms.length()).map { mi ->
+                val mo = ms.getJSONObject(mi)
+                val model = mo.getString("model"); val modelId = mo.optString("model_id")
+                val arr = mo.getJSONArray("machines")
+                PrinterModel(vid, vname, model, modelId, (0 until arr.length()).map { i ->
+                    machineFrom(arr.getJSONObject(i), vid, vname, model, modelId)
+                }.sortedBy { it.nozzle.toFloatOrNull() ?: 0f })
+            })
         }
+    }
+
+    private fun machineFrom(m: JSONObject, vid: String, vname: String, model: String, modelId: String): MachinePreset {
+        val area = m.optJSONArray("printable_area")
+        var w = 256f; var d = 256f; var ox = 0f; var oy = 0f
+        if (area != null && area.length() > 0) {
+            // ["0x0","256x0","256x256","0x256"]
+            val pts = (0 until area.length()).mapNotNull { j ->
+                area.getString(j).split("x").mapNotNull { it.trim().toFloatOrNull() }.takeIf { it.size == 2 }
+            }
+            if (pts.isNotEmpty()) {
+                ox = pts.minOf { it[0] }; oy = pts.minOf { it[1] }
+                w = pts.maxOf { it[0] } - ox; d = pts.maxOf { it[1] } - oy
+            }
+        }
+        return MachinePreset(
+            name = m.getString("name"),
+            file = m.getString("file"),
+            listsFile = m.getString("lists"),
+            vendor = vid, vendorName = vname, model = model, modelId = modelId,
+            nozzle = m.optString("nozzle", "0.4"),
+            bedWidth = w, bedDepth = d, bedOriginX = ox, bedOriginY = oy,
+            maxHeight = m.optString("printable_height", "250").toFloatOrNull() ?: 250f,
+            defaultProcess = m.optString("default_print_profile").ifEmpty { null },
+            defaultFilament = m.optString("default_filament_profile").ifEmpty { null },
+            gcodeFlavor = m.optString("gcode_flavor", "marlin"),
+            extruders = m.optInt("extruders", 1),
+            loadLists = { mp ->
+                val l = JSONObject(readAsset("profiles/${mp.listsFile}"))
+                refs(l.getJSONArray("processes"), "layer_height") to refs(l.getJSONArray("filaments"), "type")
+            },
+        )
     }
 
     private fun refs(arr: JSONArray, extraKey: String) = (0 until arr.length()).map {

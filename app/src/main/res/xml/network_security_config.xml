@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The printer talks TLS with a self-signed certificate; the app pins it on first
-     connect (see printer/PrinterTrust.kt). No cleartext traffic is used. -->
+<!-- Bambu printers use TLS with a self-signed certificate, which the app pins on first
+     connect (printer/PrinterTrust.kt). Klipper/Moonraker, OctoPrint and PrusaLink serve plain
+     HTTP on the local network, so cleartext must be allowed for those user-entered addresses.
+     The app makes no other network requests. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

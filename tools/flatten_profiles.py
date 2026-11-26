@@ -1,130 +1,168 @@
 #!/usr/bin/env python3
 """
-Flatten Bambu Studio system profiles into self-contained JSON files for the app.
+Flatten Bambu Studio system profiles (all vendors) into self-contained JSON for the app.
 
 Bambu Studio profiles use `inherits` (parent preset) and `include` (template
-snippets such as start/end G-code). The Android app doesn't ship Bambu's
-PresetBundle loader, so this script resolves both and writes one flat JSON per
-preset, plus an index.
+snippets). The app doesn't ship Bambu's PresetBundle loader, so this resolves
+both and writes one flat JSON per preset.
+
+Output layout (under <out>):
+  index.json                       vendors -> models -> machines (small, loaded at start)
+  lists/<vendor>/<machine>.json    compatible processes + filaments for one machine
+  machine|process|filament/<vendor>/<preset>.json
 
 Usage:
-  git clone --depth 1 https://github.com/bambulab/BambuStudio.git
-  python3 tools/flatten_profiles.py BambuStudio/resources/profiles/BBL \
-      app/src/main/assets/profiles "Bambu Lab A1" "Bambu Lab A1 mini"
+  python3 tools/flatten_profiles.py ../BambuStudio/resources/profiles app/src/main/assets/profiles [Vendor ...]
 
 Profiles come from Bambu Studio (AGPL-3.0).
 """
 import json
 import os
+import shutil
 import sys
 
 META_KEYS = {"inherits", "include", "from", "instantiation", "setting_id",
              "base_id", "upward_compatible_machine"}
 
+DISPLAY = {"BBL": "Bambu Lab"}
 
-def load_all(root):
-    presets = {}
+
+def load_vendor(root):
+    presets, models = {}, {}
     for kind in ("machine", "filament", "process"):
         d = os.path.join(root, kind)
         for dirpath, _, files in os.walk(d):
             for f in files:
                 if not f.endswith(".json"):
                     continue
-                with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
-                    try:
+                try:
+                    with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                         data = json.load(fh)
-                    except json.JSONDecodeError:
-                        continue
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
                 name = data.get("name")
-                if name:
+                if not name:
+                    continue
+                if data.get("type") == "machine_model":
+                    models[name] = data
+                else:
                     presets[(kind, name)] = data
-    return presets
+    return presets, models
 
 
-def resolve(presets, kind, name, seen=None):
+def resolve(presets, kind, name, cache, seen=None):
+    key = (kind, name)
+    if key in cache:
+        return cache[key]
     seen = seen or set()
-    if (kind, name) in seen:
+    if key in seen:
         raise RuntimeError(f"inheritance loop at {name}")
-    seen.add((kind, name))
-    data = presets[(kind, name)]
+    seen.add(key)
+    data = presets[key]
     out = {}
     parent = data.get("inherits")
-    if parent:
-        out.update(resolve(presets, kind, parent, seen))
+    if parent and (kind, parent) in presets:
+        out.update(resolve(presets, kind, parent, cache, seen))
     for inc in data.get("include", []) or []:
         tpl = presets.get((kind, inc))
         if tpl:
             out.update({k: v for k, v in tpl.items() if k not in META_KEYS and k not in ("name", "type")})
     out.update({k: v for k, v in data.items() if k not in META_KEYS})
+    cache[key] = out
     return out
 
 
-def compatible(preset, machine_name):
-    cp = preset.get("compatible_printers")
-    return isinstance(cp, list) and machine_name in cp
-
-
 def safe(name):
-    return "".join(c if c.isalnum() or c in "-_.@ " else "_" for c in name).replace(" ", "_") + ".json"
+    return "".join(c if c.isalnum() or c in "-_.@" else "_" for c in name) + ".json"
+
+
+def first(v, default=None):
+    if isinstance(v, list):
+        return v[0] if v else default
+    return v if v is not None else default
+
+
+def dump(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"), ensure_ascii=False)
 
 
 def main():
-    if len(sys.argv) < 4:
+    if len(sys.argv) < 3:
         print(__doc__)
         sys.exit(1)
-    root, out_dir, models = sys.argv[1], sys.argv[2], sys.argv[3:]
-    presets = load_all(root)
-    index = {"machines": []}
-    for kind in ("machine", "filament", "process"):
-        os.makedirs(os.path.join(out_dir, kind), exist_ok=True)
+    root, out_dir = sys.argv[1], sys.argv[2]
+    only = set(sys.argv[3:])
+    for sub in ("machine", "process", "filament", "lists"):
+        shutil.rmtree(os.path.join(out_dir, sub), ignore_errors=True)
 
-    written = {"filament": set(), "process": set()}
-    for (kind, name), data in sorted(presets.items()):
-        if kind != "machine" or data.get("instantiation") != "true":
+    index = {"vendors": []}
+    for vendor in sorted(os.listdir(root)):
+        vdir = os.path.join(root, vendor)
+        if not os.path.isdir(vdir) or (only and vendor not in only):
             continue
-        flat = resolve(presets, kind, name)
-        if flat.get("printer_model") not in models:
-            continue
-        mfile = safe(name)
-        with open(os.path.join(out_dir, "machine", mfile), "w", encoding="utf-8") as fh:
-            json.dump(flat, fh, indent=1)
-        entry = {
-            "name": name,
-            "file": "machine/" + mfile,
-            "printer_model": flat.get("printer_model"),
-            "nozzle": flat.get("nozzle_diameter", ["0.4"])[0],
-            "printable_area": flat.get("printable_area"),
-            "printable_height": flat.get("printable_height"),
-            "default_print_profile": flat.get("default_print_profile"),
-            "default_filament_profile": (flat.get("default_filament_profile") or [None])[0],
-            "processes": [],
-            "filaments": [],
-        }
-        for sub in ("process", "filament"):
-            for (k2, n2), d2 in sorted(presets.items()):
-                if k2 != sub or d2.get("instantiation") != "true":
+        presets, model_defs = load_vendor(vdir)
+        cache = {}
+        flat_all = {k: resolve(presets, k[0], k[1], cache) for k, d in presets.items()
+                    if d.get("instantiation") == "true"}
+        models = {}
+        written = set()
+        for (kind, name), flat in sorted(flat_all.items()):
+            if kind != "machine":
+                continue
+            model = flat.get("printer_model") or name.split(" 0.")[0]
+            mdef = model_defs.get(model, {})
+            mfile = f"machine/{vendor}/{safe(name)}"
+            dump(os.path.join(out_dir, mfile), flat)
+            lists = {"processes": [], "filaments": []}
+            for (k2, n2), f2 in sorted(flat_all.items()):
+                if k2 == "machine":
                     continue
-                f2 = resolve(presets, k2, n2)
-                if not compatible(f2, name):
+                cp = f2.get("compatible_printers")
+                if not (isinstance(cp, list) and name in cp):
                     continue
-                fname = safe(n2)
-                if n2 not in written[sub]:
-                    f2.pop("compatible_printers", None)
-                    with open(os.path.join(out_dir, sub, fname), "w", encoding="utf-8") as fh:
-                        json.dump(f2, fh, indent=1)
-                    written[sub].add(n2)
-                item = {"name": n2, "file": f"{sub}/{fname}"}
-                if sub == "filament":
-                    item["type"] = (f2.get("filament_type") or ["PLA"])[0]
-                    item["color"] = (f2.get("default_filament_colour") or [""])[0]
+                rel = f"{k2}/{vendor}/{safe(n2)}"
+                if rel not in written:
+                    dump(os.path.join(out_dir, rel), {k: v for k, v in f2.items() if k != "compatible_printers"})
+                    written.add(rel)
+                item = {"name": n2, "file": rel}
+                if k2 == "filament":
+                    item["type"] = first(f2.get("filament_type"), "PLA")
+                    item["color"] = first(f2.get("default_filament_colour"), "")
+                    lists["filaments"].append(item)
                 else:
                     item["layer_height"] = f2.get("layer_height")
-                entry["processes" if sub == "process" else "filaments"].append(item)
-        index["machines"].append(entry)
-        print(f"{name}: {len(entry['processes'])} processes, {len(entry['filaments'])} filaments")
-
-    with open(os.path.join(out_dir, "index.json"), "w", encoding="utf-8") as fh:
-        json.dump(index, fh, indent=1)
+                    lists["processes"].append(item)
+            lfile = f"lists/{vendor}/{safe(name)}"
+            dump(os.path.join(out_dir, lfile), lists)
+            nozzle = flat.get("nozzle_diameter", ["0.4"])
+            models.setdefault(model, {
+                "model": model,
+                "model_id": mdef.get("model_id", ""),
+                "family": mdef.get("family", ""),
+                "machines": [],
+            })["machines"].append({
+                "name": name,
+                "file": mfile,
+                "lists": lfile,
+                "nozzle": first(nozzle, "0.4"),
+                "printable_area": flat.get("printable_area"),
+                "printable_height": flat.get("printable_height"),
+                "default_print_profile": flat.get("default_print_profile"),
+                "default_filament_profile": first(flat.get("default_filament_profile")),
+                "gcode_flavor": flat.get("gcode_flavor", "marlin"),
+                "extruders": len(nozzle) if isinstance(nozzle, list) else 1,
+                "processes": len(lists["processes"]),
+                "filaments": len(lists["filaments"]),
+            })
+        if not models:
+            continue
+        vname = DISPLAY.get(vendor, vendor)
+        index["vendors"].append({"id": vendor, "name": vname,
+                                 "models": sorted(models.values(), key=lambda m: m["model"])})
+        print(f"{vname}: {len(models)} models, {sum(len(m['machines']) for m in models.values())} machines")
+    dump(os.path.join(out_dir, "index.json"), index)
 
 
 if __name__ == "__main__":

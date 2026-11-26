@@ -9,6 +9,12 @@ import androidx.lifecycle.viewModelScope
 import com.pavel.pocketslice.model.ModelLoader
 import com.pavel.pocketslice.model.PlateObject
 import com.pavel.pocketslice.printer.BambuFtps
+import com.pavel.pocketslice.printer.ConnType
+import com.pavel.pocketslice.printer.HostClient
+import com.pavel.pocketslice.printer.HostStatus
+import com.pavel.pocketslice.printer.PrinterStore
+import com.pavel.pocketslice.printer.SavedPrinter
+import com.pavel.pocketslice.profiles.PrinterVendor
 import com.pavel.pocketslice.printer.BambuMqtt
 import com.pavel.pocketslice.printer.DiscoveredPrinter
 import com.pavel.pocketslice.printer.PrinterStatus
@@ -32,7 +38,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
 
-enum class Tab { PREPARE, PREVIEW, DEVICE }
+enum class Tab { HOME, PREPARE, PREVIEW, DEVICE }
+
+data class RecentFile(val name: String, val uri: String)
 
 sealed interface SliceState {
     data object Idle : SliceState
@@ -64,7 +72,7 @@ data class PrintOptions(
 )
 
 data class UiState(
-    val tab: Tab = Tab.PREPARE,
+    val tab: Tab = Tab.HOME,
     val machines: List<MachinePreset> = emptyList(),
     val machine: MachinePreset? = null,
     val process: PresetRef? = null,
@@ -84,7 +92,14 @@ data class UiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val arrangeOptions: com.pavel.pocketslice.model.Arranger.Options = com.pavel.pocketslice.model.Arranger.Options(),
-)
+    val vendors: List<PrinterVendor> = emptyList(),
+    val printers: List<SavedPrinter> = emptyList(),
+    val activePrinterId: String? = null,
+    val recent: List<RecentFile> = emptyList(),
+    val hostStatus: HostStatus? = null,
+) {
+    val activePrinter: SavedPrinter? get() = printers.firstOrNull { it.id == activePrinterId }
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -112,14 +127,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
             val savedBed = BedType.entries.firstOrNull { it.name == prefs.getString("bed", null) } ?: BedType.TEXTURED_PEI
             val savedSlot = prefs.getInt("slot", 0).let { if (it < 0) null else it }
+            // Saved printers (Home). Migrate the single printer from older versions.
+            var printers = PrinterStore.load(prefs)
+            var activeId = PrinterStore.activeId(prefs)
+            if (printers.isEmpty() && printer.ip.isNotBlank()) {
+                val p = SavedPrinter(name = printer.name.ifEmpty { m.model }, machine = m.name, vendor = m.vendor,
+                    model = m.model, conn = ConnType.BAMBU_LAN, host = printer.ip, serial = printer.serial,
+                    accessCode = printer.accessCode)
+                printers = listOf(p); activeId = p.id
+                PrinterStore.save(prefs, printers, activeId)
+            }
+            val active = printers.firstOrNull { it.id == activeId } ?: printers.firstOrNull()
+            val startMachine = active?.let { profiles.machine(it.machine) } ?: m
+            val printerCfg = active?.let { a ->
+                if (a.conn == ConnType.BAMBU_LAN) PrinterConfig(a.host, a.serial, a.accessCode, a.name) else PrinterConfig()
+            } ?: printer
             _ui.update {
-                it.copy(machines = machines, engineAvailable = NativeSlicer.isAvailable, printer = printer,
+                it.copy(vendors = profiles.vendors, printers = printers, activePrinterId = active?.id, recent = loadRecent(),
+                    engineAvailable = NativeSlicer.isAvailable, printer = printerCfg,
                     printOptions = it.printOptions.copy(bedType = savedBed, amsSlot = savedSlot,
                         sendOnly = prefs.getBoolean("send_only", false)),
                     arrangeOptions = com.pavel.pocketslice.model.Arranger.Options(
                         prefs.getFloat("arrange_spacing", 6f), prefs.getBoolean("arrange_rotate", true)))
             }
-            selectMachine(m)
+            selectMachine(startMachine)
         }
     }
 
@@ -131,10 +162,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectMachine(m: MachinePreset) {
         prefs.edit().putString("machine", m.name).apply()
+        // Changing the nozzle of the active printer's model updates that printer too.
+        _ui.value.activePrinter?.takeIf { it.model == m.model && it.machine != m.name }?.let { a ->
+            storePrinters(_ui.value.printers.map { if (it.id == a.id) a.copy(machine = m.name) else it }, a.id)
+        }
         val process = m.processes.firstOrNull { it.name == m.defaultProcess } ?: m.processes.firstOrNull()
         val filament = m.filaments.firstOrNull { it.name == m.defaultFilament } ?: m.filaments.firstOrNull()
         _ui.update { s ->
-            s.copy(machine = m, process = process, filament = filament, quick = QuickSettings(), slice = SliceState.Idle,
+            s.copy(machine = m, machines = profiles.modelOf(m)?.machines ?: listOf(m), process = process, filament = filament, quick = QuickSettings(), slice = SliceState.Idle,
                 objects = s.objects.map { it.copy(x = it.x.coerceAtMost(m.bedWidth), y = it.y.coerceAtMost(m.bedDepth)) })
         }
     }
@@ -170,7 +205,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val added = loaded.map {
                     PlateObject(nextId++, it.name, it.mesh.centeredAroundOrigin(), m.bedWidth / 2, m.bedDepth / 2)
                 }
-                _ui.update { it.copy(objects = it.objects + added, selectedId = added.lastOrNull()?.id, slice = SliceState.Idle) }
+                _ui.update { it.copy(objects = it.objects + added, selectedId = added.lastOrNull()?.id, slice = SliceState.Idle,
+                    tab = Tab.PREPARE) }
+                uris.forEach { rememberRecent(ctx, it) }
                 arrangeInternal()
             } catch (e: Exception) {
                 toast("Import failed: ${e.message}")
@@ -354,7 +391,138 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("ip", c.ip.trim()).putString("serial", c.serial.trim())
             .putString("code", c.accessCode.trim()).putString("pname", c.name).apply()
         _ui.update { it.copy(printer = c) }
+        // Keep the active saved printer in step with the Device-tab form.
+        val s = _ui.value
+        val a = s.activePrinter
+        val m = s.machine ?: return
+        val updated = if (a != null && a.conn == ConnType.BAMBU_LAN)
+            a.copy(host = c.ip.trim(), serial = c.serial.trim(), accessCode = c.accessCode.trim(), name = c.name.ifBlank { a.name })
+        else if (a == null) SavedPrinter(name = c.name.ifBlank { m.model }, machine = m.name, vendor = m.vendor, model = m.model,
+            conn = ConnType.BAMBU_LAN, host = c.ip.trim(), serial = c.serial.trim(), accessCode = c.accessCode.trim())
+        else return
+        storePrinters(s.printers.filter { it.id != updated.id } + updated, updated.id)
     }
+
+    // ------------------------------------------------------------------ saved printers (Home)
+
+    private fun storePrinters(list: List<SavedPrinter>, activeId: String?) {
+        PrinterStore.save(prefs, list, activeId)
+        _ui.update { it.copy(printers = list, activePrinterId = activeId) }
+    }
+
+    fun selectPrinter(id: String) {
+        val s = _ui.value
+        val p = s.printers.firstOrNull { it.id == id } ?: return
+        if (id != s.activePrinterId) disconnect()
+        storePrinters(s.printers, id)
+        _ui.update {
+            it.copy(hostStatus = null, upload = UploadState(),
+                printer = if (p.conn == ConnType.BAMBU_LAN) PrinterConfig(p.host, p.serial, p.accessCode, p.name) else PrinterConfig())
+        }
+        profiles.machine(p.machine)?.let { if (it != _ui.value.machine) selectMachine(it) }
+    }
+
+    /** Add a new printer or update an existing one (matched by id), and make it active. */
+    fun upsertPrinter(p: SavedPrinter) {
+        val list = _ui.value.printers.let { l -> if (l.any { it.id == p.id }) l.map { if (it.id == p.id) p else it } else l + p }
+        storePrinters(list, p.id)
+        _ui.update { it.copy(activePrinterId = null) }   // force selectPrinter to reconnect
+        selectPrinter(p.id)
+    }
+
+    fun deletePrinter(id: String) {
+        val s = _ui.value
+        val list = s.printers.filter { it.id != id }
+        if (s.activePrinterId == id) disconnect()
+        val newActive = if (s.activePrinterId == id) list.firstOrNull()?.id else s.activePrinterId
+        storePrinters(list, newActive)
+        newActive?.let { selectPrinter(it) }
+    }
+
+    /** Checks the connection details from the Add-printer form. Result: (ok, message). */
+    fun testPrinter(p: SavedPrinter, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                try {
+                    when (p.conn) {
+                        ConnType.BAMBU_LAN -> {
+                            val ftp = BambuFtps(p.host.trim(), p.accessCode.trim(), PrinterTrust(getApplication(), p.serial.trim()))
+                            try { ftp.connect() } finally { ftp.close() }
+                            true to "Connected to the printer's storage"
+                        }
+                        ConnType.FILE_ONLY -> true to "No connection needed"
+                        else -> true to HostClient.of(p).test()
+                    }
+                } catch (e: Exception) {
+                    false to (e.message ?: e.toString())
+                }
+            }
+            onResult(r.first, r.second)
+        }
+    }
+
+    /** One status poll for Klipper / OctoPrint / PrusaLink printers (the Device tab calls this every few seconds). */
+    suspend fun pollHost() {
+        val p = _ui.value.activePrinter ?: return
+        if (p.conn == ConnType.BAMBU_LAN || p.conn == ConnType.FILE_ONLY) return
+        val st = withContext(Dispatchers.IO) {
+            try { HostClient.of(p).status() } catch (e: Exception) { HostStatus(state = "offline", error = e.message) }
+        }
+        if (_ui.value.activePrinterId == p.id) _ui.update { it.copy(hostStatus = st) }
+    }
+
+    fun hostCommand(cmd: String) {
+        val p = _ui.value.activePrinter ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = HostClient.of(p)
+                when (cmd) { "pause" -> c.pause(); "resume" -> c.resume(); "cancel" -> c.cancel() }
+                pollHost()
+            } catch (e: Exception) { toast("${cmd.replaceFirstChar { it.uppercase() }} failed: ${e.message}") }
+        }
+    }
+
+    private fun sendToHost(p: SavedPrinter, f: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _ui.update { it.copy(upload = UploadState(true, 0, f.length(), "Connecting")) }
+            try {
+                HostClient.of(p).upload(f, f.name, true) { sent, total ->
+                    _ui.update { it.copy(upload = UploadState(true, sent, total, "Uploading")) }
+                }
+                _ui.update { it.copy(upload = UploadState(false, f.length(), f.length(), "Print started on ${p.name}"), tab = Tab.DEVICE) }
+                pollHost()
+            } catch (e: Exception) {
+                _ui.update { it.copy(upload = UploadState(false, message = "Failed: ${e.message}")) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ recent files
+
+    private fun loadRecent(): List<RecentFile> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("recent", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it).let { o -> RecentFile(o.getString("name"), o.getString("uri")) } }
+    }.getOrDefault(emptyList())
+
+    private fun rememberRecent(ctx: Context, uri: Uri) {
+        if (uri.scheme != "content") return
+        try {
+            ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) { return }   // not persistable (e.g. shared once) – don't list it
+        val name = displayName(ctx, uri) ?: return
+        val list = (listOf(RecentFile(name, uri.toString())) + _ui.value.recent.filter { it.uri != uri.toString() }).take(12)
+        saveRecent(list)
+    }
+
+    private fun saveRecent(list: List<RecentFile>) {
+        val a = org.json.JSONArray()
+        list.forEach { a.put(org.json.JSONObject().put("name", it.name).put("uri", it.uri)) }
+        prefs.edit().putString("recent", a.toString()).apply()
+        _ui.update { it.copy(recent = list) }
+    }
+
+    fun openRecent(r: RecentFile) = importUris(listOf(Uri.parse(r.uri)))
+    fun removeRecent(r: RecentFile) = saveRecent(_ui.value.recent.filter { it != r })
 
     fun startDiscovery() {
         discoveryJob?.cancel()
@@ -460,6 +628,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun sendToPrinter(file: File? = null, startPrint: Boolean = true) {
         val s = _ui.value
         val f = file ?: (s.slice as? SliceState.Done)?.result?.threeMf ?: run { toast("Slice the plate first"); return }
+        val active = s.activePrinter
+        when (active?.conn) {
+            ConnType.FILE_ONLY -> { toast("${active.name} has no network connection - use Export in Preview"); return }
+            ConnType.MOONRAKER, ConnType.OCTOPRINT, ConnType.PRUSALINK -> {
+                if (f.name.endsWith(".3mf")) { toast("${active.name} needs plain G-code - slice with its own profile"); return }
+                sendToHost(active, f); return
+            }
+            else -> {}
+        }
+        if (!f.name.endsWith(".3mf")) { toast("Bambu printers need a .gcode.3mf - slice with a Bambu Lab profile"); return }
         val c = s.printer
         if (c.ip.isBlank() || c.accessCode.isBlank()) { toast("Set up the printer on the Device tab"); return }
         viewModelScope.launch(Dispatchers.IO) {
@@ -501,7 +679,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
             val name = (displayName(ctx, uri) ?: "print.gcode.3mf").replace(' ', '_')
-            if (!name.endsWith(".3mf")) { toast("Pick a sliced .gcode.3mf file"); return@launch }
+            val bambu = _ui.value.activePrinter?.conn.let { it == null || it == ConnType.BAMBU_LAN }
+            if (bambu && !name.endsWith(".3mf")) { toast("Pick a sliced .gcode.3mf file"); return@launch }
+            if (!bambu && !(name.endsWith(".gcode") || name.endsWith(".bgcode"))) { toast("Pick a .gcode file"); return@launch }
             val f = File(ctx.cacheDir, name)
             ctx.contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
             sendToPrinter(f)

@@ -129,7 +129,7 @@ fun PreviewScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, onS
                 colors = SliderDefaults.colors(thumbColor = BambuColors.Green, activeTrackColor = BambuColors.Green),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text("Export .gcode.3mf") }
+                OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f)) { Text(if (state.machine?.isBambu == false) "Export .gcode" else "Export .gcode.3mf") }
                 Button(onClick = { vm.sendToPrinter() }, modifier = Modifier.weight(1f),
                     enabled = !state.upload.active) { Text(if (state.printOptions.sendOnly) "Send plate" else "Print plate") }
             }

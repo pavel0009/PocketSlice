@@ -12,6 +12,7 @@ import java.io.File
 
 data class SliceResult(
     val gcode: File,
+    /** The file that goes to the printer: .gcode.3mf for Bambu Lab, plain .gcode for everyone else. */
     val threeMf: File,
     val toolpaths: GcodeToolpaths,
 )
@@ -43,6 +44,10 @@ class SliceEngine(private val context: Context, private val profiles: ProfileRep
         }
         val transforms = FloatArray(objects.size * 16)
         objects.forEachIndexed { i, o -> o.transform().copyInto(transforms, i * 16) }
+        // The plate view works in 0..width; some printers' beds start elsewhere (e.g. -5,-5).
+        if (machine.bedOriginX != 0f || machine.bedOriginY != 0f) {
+            for (i in objects.indices) { transforms[i * 16 + 12] += machine.bedOriginX; transforms[i * 16 + 13] += machine.bedOriginY }
+        }
 
         val (m, p, f) = profiles.writeSliceConfigs(File(dir, "config"), machine, process, filament, quick, filamentColor, extra)
         val gcode = File(dir, "plate_1.gcode")
@@ -59,12 +64,18 @@ class SliceEngine(private val context: Context, private val profiles: ProfileRep
         checkToolpaths(paths, machine)
 
         val safeName = jobName.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(40).ifEmpty { "plate" }
+        if (!machine.isBambu) {
+            val out = File(dir, "$safeName.gcode")
+            gcode.copyTo(out, overwrite = true)
+            onProgress(100, "Done")
+            return@withContext SliceResult(gcode, out, paths)
+        }
         val threeMf = File(dir, "$safeName.gcode.3mf")
         val filamentPreset = profiles.readPreset(filament.file)
         GcodeThreeMf.write(
             gcode, threeMf,
             GcodeThreeMf.PlateInfo(
-                printerModelId = if (machine.model.contains("mini")) "N1" else "N2S",
+                printerModelId = machine.modelId.ifEmpty { if (machine.model.contains("mini")) "N1" else "N2S" },
                 nozzle = machine.nozzle,
                 predictionSeconds = GcodeThreeMf.parseDuration(paths.stats.printTime),
                 weightGrams = paths.stats.filamentGrams,
@@ -85,10 +96,11 @@ class SliceEngine(private val context: Context, private val profiles: ProfileRep
      */
     private fun checkToolpaths(p: GcodeToolpaths, m: MachinePreset) {
         val margin = 70f
+        val ox = m.bedOriginX; val oy = m.bedOriginY
         for (i in 0 until p.segmentCount * 2) {
             val x = p.seg[i * 3]; val y = p.seg[i * 3 + 1]; val z = p.seg[i * 3 + 2]
             if (!x.isFinite() || !y.isFinite() || !z.isFinite() ||
-                x < -margin || x > m.bedWidth + margin || y < -margin || y > m.bedDepth + margin ||
+                x < ox - margin || x > ox + m.bedWidth + margin || y < oy - margin || y > oy + m.bedDepth + margin ||
                 z < -5f || z > m.maxHeight + 5f) {
                 throw SliceException(
                     "Slicing produced toolpaths outside the printer (X=$x Y=$y Z=$z). Not safe to print - please slice again.")

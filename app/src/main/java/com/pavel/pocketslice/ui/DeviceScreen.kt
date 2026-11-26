@@ -54,6 +54,11 @@ import kotlinx.coroutines.flow.catch
 
 @Composable
 fun DeviceScreen(state: UiState, vm: AppViewModel, onPickFile: () -> Unit) {
+    val ap = state.activePrinter
+    if (ap != null && ap.conn != com.pavel.pocketslice.printer.ConnType.BAMBU_LAN) {
+        HostDeviceScreen(state, vm, ap, onPickFile)
+        return
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -82,7 +87,7 @@ fun DeviceScreen(state: UiState, vm: AppViewModel, onPickFile: () -> Unit) {
                         OutlinedButton(onClick = { vm.stop() }) { Text("Stop", color = BambuColors.Error) }
                     }
                 }
-                if (!st.sdCard) Text("No microSD card detected — the A1 needs one to receive files.",
+                if (!st.sdCard) Text("No microSD card detected. The printer needs one to receive files over LAN.",
                     color = BambuColors.Warning, fontSize = 12.sp)
             }
 
@@ -206,6 +211,11 @@ private fun PrinterSetup(state: UiState, vm: AppViewModel) {
 
 @Composable
 private fun CameraView(state: UiState, vm: AppViewModel) {
+    val model = state.activePrinter?.model ?: state.machine?.model.orEmpty()
+    if (model.isNotEmpty() && !com.pavel.pocketslice.printer.SetupGuides.hasInAppCamera(model)) {
+        Text("Live camera for the $model isn't supported in the app yet.", fontSize = 12.sp, color = BambuColors.TextDim)
+        return
+    }
     var on by remember { mutableStateOf(false) }
     var frame by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }

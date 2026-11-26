@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pavel.pocketslice.render.PlateRenderer
 import com.pavel.pocketslice.ui.DeviceScreen
+import com.pavel.pocketslice.ui.HomeScreen
 import com.pavel.pocketslice.ui.PrepareScreen
 import com.pavel.pocketslice.ui.PreviewScreen
 import com.pavel.pocketslice.ui.theme.BambuColors
@@ -78,7 +79,7 @@ class MainActivity : ComponentActivity() {
             else -> null
         } ?: return
         val name = uri.lastPathSegment.orEmpty().lowercase()
-        if (name.endsWith(".gcode.3mf")) {
+        if (name.endsWith(".gcode.3mf") || name.endsWith(".gcode") || name.endsWith(".bgcode")) {
             vm.setTab(Tab.DEVICE); vm.sendExternal(uri)
         } else {
             vm.importUris(listOf(uri))
@@ -120,14 +121,18 @@ fun AppScreen(vm: AppViewModel) {
         Column(Modifier.fillMaxSize()) {
             TopBar(state, vm, wide)
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                val openModel = {
+                    importer.launch(arrayOf("model/stl", "model/3mf", "application/sla", "application/vnd.ms-pki.stl",
+                        "application/octet-stream", "application/zip"))
+                }
                 when (state.tab) {
-                    Tab.PREPARE -> PrepareScreen(state, vm, renderer, wide) {
-                        importer.launch(arrayOf("model/stl", "model/3mf", "application/sla", "application/vnd.ms-pki.stl",
-                            "application/octet-stream", "application/zip"))
+                    Tab.HOME -> HomeScreen(state, vm, onOpenModel = openModel) {
+                        vm.setTab(Tab.DEVICE); picker3mf.launch(arrayOf("*/*"))
                     }
+                    Tab.PREPARE -> PrepareScreen(state, vm, renderer, wide) { openModel() }
                     Tab.PREVIEW -> PreviewScreen(state, vm, renderer) {
                         val done = state.slice as? SliceState.Done
-                        exporter.launch(done?.result?.threeMf?.name ?: "plate.gcode.3mf")
+                        exporter.launch(done?.result?.threeMf?.name ?: "plate.gcode")
                     }
                     Tab.DEVICE -> DeviceScreen(state, vm) { picker3mf.launch(arrayOf("*/*")) }
                 }
@@ -153,7 +158,7 @@ private fun TopBar(state: UiState, vm: AppViewModel, wide: Boolean) {
             Spacer(Modifier.width(12.dp))
         }
         Row(
-            Modifier.then(if (wide) Modifier.width(320.dp) else Modifier.weight(1f))
+            Modifier.then(if (wide) Modifier.width(400.dp) else Modifier.weight(1f))
                 .background(BambuColors.Background, RoundedCornerShape(8.dp)).padding(3.dp),
         ) {
             Tab.entries.forEach { t ->
@@ -172,7 +177,7 @@ private fun TopBar(state: UiState, vm: AppViewModel, wide: Boolean) {
         }
         if (wide) {
             Spacer(Modifier.weight(1f))
-            if (state.tab != Tab.DEVICE) {
+            if (state.tab == Tab.PREPARE || state.tab == Tab.PREVIEW) {
                 Button(onClick = vm::slice, shape = RoundedCornerShape(6.dp),
                     enabled = state.objects.isNotEmpty() && state.slice !is SliceState.Running) {
                     Text("Slice plate")

@@ -1,6 +1,6 @@
 # PocketSlice
 
-A full slicer and printer controller for Android. The slicing runs **on the phone** using Bambu Studio's own engine (libslic3r). It's built for the **Bambu Lab A1 / A1 mini**.
+A full slicer and printer controller for Android. The slicing runs **on the phone** using Bambu Studio's own engine (libslic3r). It works with all Bambu Lab printers over LAN, Klipper/Moonraker printers (Creality K1, Voron, Qidi, Elegoo Neptune 4, ...), OctoPrint and PrusaLink. Any other printer works by exporting the G-code to SD/USB. The **Home** tab has a step-by-step connection guide for each printer.
 
 > PocketSlice is an independent project. It is not affiliated with or endorsed by Bambu Lab. "Bambu Lab" and "Bambu Studio" are trademarks of their owners.
 
@@ -50,11 +50,10 @@ bash ./native/build-engine.sh                                    # patches + bui
 
 ### Updating printer profiles
 
-`app/src/main/assets/profiles` holds Bambu Studio's A1 / A1 mini system presets, flattened so that every preset is self-contained. To refresh them from a newer Bambu Studio, or to add printers:
+`app/src/main/assets/profiles` holds every system printer profile from Bambu Studio: Bambu Lab, Creality, Prusa, Voron, Elegoo, Qidi, Anycubic, Anker, Geeetech and more. They are flattened so each preset is self-contained. To refresh them from a newer Bambu Studio:
 
 ```bash
-python3 tools/flatten_profiles.py ~/src/BambuStudio/resources/profiles/BBL \
-    app/src/main/assets/profiles "Bambu Lab A1" "Bambu Lab A1 mini"
+python3 tools/flatten_profiles.py ../BambuStudio/resources/profiles app/src/main/assets/profiles
 ```
 
 ## Project layout
