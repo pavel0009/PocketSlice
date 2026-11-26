@@ -89,8 +89,9 @@ object ModelLoader {
 
         val objects = HashMap<String, ObjDef>() // key "path#id"
         var build: List<Pair<String, FloatArray>> = emptyList()
+        var unitScale = 1f
         for ((path, data) in models) {
-            val (defs, items) = parseModel(data.inputStream(), path)
+            val (defs, items) = parseModel(data.inputStream(), path) { u -> if (path == rootPath) unitScale = u }
             objects.putAll(defs)
             if (path == rootPath) build = items
         }
@@ -119,6 +120,8 @@ object ModelLoader {
             val out = ArrayList<Float>()
             collect(key, tr, out)
             if (out.isNotEmpty()) {
+                // 3MF coordinates are in the file's unit (Onshape often writes metres); the app works in mm.
+                if (unitScale != 1f) for (i in out.indices) out[i] = out[i] * unitScale
                 val name = objects[key]?.name?.ifEmpty { null } ?: "${fileName.substringBeforeLast('.')}_$id"
                 result.add(LoadedObject(name, Mesh(out.toFloatArray())))
             }
@@ -127,7 +130,18 @@ object ModelLoader {
         return result
     }
 
-    private fun parseModel(input: InputStream, path: String): Pair<Map<String, ObjDef>, List<Pair<String, FloatArray>>> {
+    /** 3MF unit attribute → millimetres per unit. */
+    private fun unitToMm(u: String?): Float = when (u?.trim()?.lowercase()) {
+        "micron" -> 0.001f
+        "centimeter" -> 10f
+        "inch" -> 25.4f
+        "foot" -> 304.8f
+        "meter" -> 1000f
+        else -> 1f   // "millimeter" (the default)
+    }
+
+    private fun parseModel(input: InputStream, path: String, onUnit: (Float) -> Unit = {}):
+        Pair<Map<String, ObjDef>, List<Pair<String, FloatArray>>> {
         val p = Xml.newPullParser()
         p.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         p.setInput(input, null)
@@ -144,6 +158,7 @@ object ModelLoader {
         while (p.next() != XmlPullParser.END_DOCUMENT) {
             if (p.eventType == XmlPullParser.START_TAG) {
                 when (p.name.substringAfter(':')) {
+                    "model" -> onUnit(unitToMm(p.getAttributeValue(null, "unit")))
                     "object" -> {
                         curId = p.getAttributeValue(null, "id")
                         curName = p.getAttributeValue(null, "name") ?: ""

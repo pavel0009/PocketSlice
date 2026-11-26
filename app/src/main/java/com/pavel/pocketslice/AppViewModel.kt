@@ -208,6 +208,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(objects = it.objects + added, selectedId = added.lastOrNull()?.id, slice = SliceState.Idle,
                     tab = Tab.PREPARE) }
                 uris.forEach { rememberRecent(ctx, it) }
+                added.firstOrNull { maxOf(it.sizeX, it.sizeY) < 1f }?.let {
+                    toast("${it.name} is smaller than 1 mm - the file may use other units. Use Scale to resize it.")
+                } ?: added.firstOrNull { it.sizeX > m.bedWidth * 3 || it.sizeY > m.bedDepth * 3 }?.let {
+                    toast("${it.name} is much bigger than the plate - the file may use other units. Use Scale to resize it.")
+                }
                 arrangeInternal()
             } catch (e: Exception) {
                 toast("Import failed: ${e.message}")
