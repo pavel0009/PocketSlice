@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple layered-plate icon in Bambu green -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#1E1F22" android:pathData="M0,0h48v48h-48z" />
+    <path android:fillColor="#00AE42" android:pathData="M8,30 L24,38 L40,30 L24,22 Z" />
+    <path android:fillColor="#3FD07A" android:pathData="M8,23 L24,31 L40,23 L24,15 Z" />
+    <path android:fillColor="#9BEFBF" android:pathData="M8,16 L24,24 L40,16 L24,8 Z" />
+</vector>

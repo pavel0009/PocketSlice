@@ -1,0 +1,3 @@
+-keep class com.pavel.pocketslice.slicer.NativeSlicer { *; }
+-keep interface com.pavel.pocketslice.slicer.NativeSlicer$ProgressListener { *; }
+-keep class org.eclipse.paho.** { *; }

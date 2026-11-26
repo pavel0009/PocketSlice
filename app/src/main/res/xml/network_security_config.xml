@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The printer talks TLS with a self-signed certificate; the app pins it on first
+     connect (see printer/PrinterTrust.kt). No cleartext traffic is used. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
