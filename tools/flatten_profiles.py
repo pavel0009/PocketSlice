@@ -8,6 +8,7 @@ both and writes one flat JSON per preset.
 
 Output layout (under <out>):
   index.json                       vendors -> models -> machines (small, loaded at start)
+  covers/<vendor>/<model>.webp     printer pictures (needs Pillow; skipped without it)
   lists/<vendor>/<machine>.json    compatible processes + filaments for one machine
   machine|process|filament/<vendor>/<preset>.json
 
@@ -82,6 +83,21 @@ def first(v, default=None):
     return v if v is not None else default
 
 
+def write_cover(src, dst, size=320):
+    """Downscale a <model>_cover.png to a small WebP for the app."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    if not os.path.exists(src):
+        return False
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    im = Image.open(src).convert("RGBA")
+    im.thumbnail((size, size), Image.LANCZOS)
+    im.save(dst, "WEBP", quality=82, method=6)
+    return True
+
+
 def dump(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
@@ -94,7 +110,7 @@ def main():
         sys.exit(1)
     root, out_dir = sys.argv[1], sys.argv[2]
     only = set(sys.argv[3:])
-    for sub in ("machine", "process", "filament", "lists"):
+    for sub in ("machine", "process", "filament", "lists", "covers"):
         shutil.rmtree(os.path.join(out_dir, sub), ignore_errors=True)
 
     index = {"vendors": []}
@@ -137,8 +153,12 @@ def main():
             lfile = f"lists/{vendor}/{safe(name)}"
             dump(os.path.join(out_dir, lfile), lists)
             nozzle = flat.get("nozzle_diameter", ["0.4"])
+            if model not in models:
+                cover = f"covers/{vendor}/{safe(model)[:-5]}.webp"
+                has_cover = write_cover(os.path.join(vdir, model + "_cover.png"), os.path.join(out_dir, cover))
             models.setdefault(model, {
                 "model": model,
+                "cover": cover if has_cover else "",
                 "model_id": mdef.get("model_id", ""),
                 "family": mdef.get("family", ""),
                 "machines": [],

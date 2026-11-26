@@ -6,13 +6,39 @@ A full slicer and printer controller for Android. The slicing runs **on the phon
 
 | Tab | What it does |
 |---|---|
-| **Prepare** | Import STL / 3MF (including Bambu Studio projects), 3D plate view, move/rotate gizmos on the model, scale, lay flat (pick a face), auto-arrange with optional rotation, undo/redo, duplicate, pick the printer, filament and process presets (Bambu's own A1 / A1 mini system profiles), quick process settings |
-| **Preview** | Toolpath view coloured by line type (same legend as Bambu Studio), layer range slider, print time and filament use, export `.gcode.3mf` |
-| **Device** | Finds printers on your Wi-Fi, live status (temperatures, progress, stage, AMS lite slots), camera, pause/resume/stop, speed modes, uploads and starts prints, or sends any `.gcode.3mf` exported from Bambu Studio on your PC |
+| **Home** | New project, open a model, recent models, **My printers** (switch the active printer), and an **Add printer** wizard: brand → model (with pictures) → nozzle → connection, then a step-by-step setup guide for that printer and a connection test |
+| **Prepare** | Import STL / 3MF (including Bambu Studio projects), 3D plate view, move/rotate gizmos on the model, scale, lay flat (pick a face), auto-arrange with optional rotation, undo/redo, duplicate, the printer's own filament and process presets, quick process settings |
+| **Preview** | Toolpath view coloured by line type (same legend as Bambu Studio), layer range slider, print time and filament use, export `.gcode.3mf` (Bambu) or `.gcode` (other printers) |
+| **Device** | Live status, temperatures and progress, pause/resume/stop, and upload + start prints. Bambu Lab adds printer discovery, AMS slots, camera (A1 / P1), speed modes and Send only. Also sends any `.gcode.3mf` / `.gcode` you already have |
 
-You can also use **Share → PocketSlice** from any app: models land on the plate, and `.gcode.3mf` files go straight to the printer.
+You can also use **Share → PocketSlice** from any app: models land on the plate, and sliced files go straight to the active printer.
 
-## Printer setup (once)
+## Supported printers
+
+Every printer profile that ships with Bambu Studio is included, with its own presets, picture and setup guide.
+
+| Brand | Models | How PocketSlice sends prints |
+|---|---|---|
+| **Bambu Lab** | A1, A1 mini, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2C, H2D, H2D Pro, H2S, H3C | LAN with access code (FTPS + MQTT) |
+| **Creality** | K1, K1C, K1 Max, Ender-3 V3 / V3 KE / V3 Plus | Klipper / Moonraker (needs root + Moonraker) |
+| | Ender-3 V2 / S1 / S1 Pro, Ender-5 / 5 Plus / 5 S1 / 5S, Ender-6, CR-10 Max / V2, CR-6 SE / Max | OctoPrint or SD card |
+| **Voron** | 0.1, 2.4 (250/300/350), Trident (250/300/350) | Klipper / Moonraker |
+| **Qidi** | X-Plus 3, X-Max 3, X-Smart 3, Q1 Pro, X-Plus 4 | Klipper / Moonraker |
+| | X-Plus, X-Max, X-CF Pro | OctoPrint or SD card |
+| **Elegoo** | Neptune 4 / 4 Pro / 4 Plus / 4 Max | Klipper / Moonraker |
+| | Neptune, Neptune 2 / 2D / 2S, Neptune 3 / 3 Pro / 3 Plus / 3 Max, Neptune X | OctoPrint or SD card |
+| **Prusa** | MINI, MK3S | PrusaLink, OctoPrint or USB/SD |
+| **Vivedino** | Troodon 2.0 (Klipper / RRF) | Klipper / Moonraker; RRF via SD card |
+| **Anycubic** | Kobra 2 / Plus / Max, Vyper, Chiron, i3 Mega S, 4Max Pro / Pro 2 | OctoPrint or SD card |
+| **Geeetech** | A10, A20, A30 series, Mizar series, Thunder, M1 | OctoPrint or SD card |
+| **Anker** | M5, M5C | SD card / USB (no open LAN API) |
+| **Tronxy, Voxelab** | X5SA 400, Aquila X2 | OctoPrint or SD card |
+
+Fully tested so far: **Bambu Lab A1**. The other connections follow each system's public API. Please open an issue if something doesn't work with your printer.
+
+Known limits: the in-app camera works on the A1 / A1 mini / P1P / P1S (other Bambu models use RTSP, not yet supported). Multi-nozzle Bambu printers (H2D, H2C, X2D, ...) slice with a single filament for now.
+
+## Bambu Lab printer setup (once)
 
 **Without Developer Mode (Send only):** turn on *Send only* in Device → Send print. The app uploads the sliced file over LAN using the access code, and you start it on the printer's screen (Print files). Status and the camera still work.
 

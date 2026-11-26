@@ -96,7 +96,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel, onOpenModel: () -> Unit, onSend
                 }
             }
             state.printers.forEach { p ->
-                PrinterCard(p, p.id == state.activePrinterId,
+                val cover = state.vendors.firstOrNull { it.id == p.vendor }?.models?.firstOrNull { it.name == p.model }?.cover
+                PrinterCard(p, cover, p.id == state.activePrinterId,
                     onSelect = { vm.selectPrinter(p.id) },
                     onGuide = { guideFor = p },
                     onEdit = { editing = p; wizard = true },
@@ -158,7 +159,7 @@ private fun ActionCard(icon: ImageVector, label: String, modifier: Modifier, onC
 }
 
 @Composable
-private fun PrinterCard(p: SavedPrinter, active: Boolean, onSelect: () -> Unit, onGuide: () -> Unit,
+private fun PrinterCard(p: SavedPrinter, cover: String?, active: Boolean, onSelect: () -> Unit, onGuide: () -> Unit,
                         onEdit: () -> Unit, onDelete: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
@@ -171,6 +172,8 @@ private fun PrinterCard(p: SavedPrinter, active: Boolean, onSelect: () -> Unit, 
             if (active) Icon(Icons.Default.CheckCircle, "Active", tint = BambuColors.Green, modifier = Modifier.size(20.dp))
             else Box(Modifier.size(16.dp).border(1.5.dp, BambuColors.TextDim, RoundedCornerShape(50)))
         }
+        Spacer(Modifier.width(8.dp))
+        PrinterImage(cover, 48.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

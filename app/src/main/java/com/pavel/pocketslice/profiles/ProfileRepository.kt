@@ -38,7 +38,7 @@ class MachinePreset(
 }
 
 data class PrinterModel(val vendor: String, val vendorName: String, val name: String, val modelId: String,
-                        val machines: List<MachinePreset>)
+                        val machines: List<MachinePreset>, val cover: String = "")
 
 data class PrinterVendor(val id: String, val name: String, val models: List<PrinterModel>)
 
@@ -108,7 +108,7 @@ class ProfileRepository(private val context: Context) {
                 val arr = mo.getJSONArray("machines")
                 PrinterModel(vid, vname, model, modelId, (0 until arr.length()).map { i ->
                     machineFrom(arr.getJSONObject(i), vid, vname, model, modelId)
-                }.sortedBy { it.nozzle.toFloatOrNull() ?: 0f })
+                }.sortedBy { it.nozzle.toFloatOrNull() ?: 0f }, mo.optString("cover").let { if (it.isEmpty()) "" else "profiles/$it" })
             })
         }
     }

@@ -116,10 +116,11 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         modifier = Modifier.fillMaxWidth().padding(8.dp))
                     if (query.isBlank()) {
-                        ListOf(state.vendors, { it.name }, { "${it.models.size} models" }) { vendor = it; step = 1 }
+                        ListOf(state.vendors, { it.name }, { "${it.models.size} models" },
+                            image = { v -> v.models.firstOrNull { it.cover.isNotEmpty() }?.cover }) { vendor = it; step = 1 }
                     } else {
                         val hits = state.vendors.flatMap { it.models }.filter { it.name.contains(query.trim(), true) }
-                        ListOf(hits, { it.name }, { "${it.machines.size} nozzle size(s)" }) { m ->
+                        ListOf(hits, { it.name }, { "${it.machines.size} nozzle size(s)" }, image = { it.cover }) { m ->
                             vendor = state.vendors.first { it.id == m.vendor }; model = m
                             machineName = defaultMachine(m); conn = SetupGuides.connectionsFor(m.vendor, m.name, flavor(m)).first()
                             step = 2
@@ -127,7 +128,8 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                     }
                 }
                 // ---- 2. model
-                1 -> ListOf(vendor?.models.orEmpty(), { it.name }, { m -> m.machines.joinToString(" · ") { it.nozzle + " mm" } }) { m ->
+                1 -> ListOf(vendor?.models.orEmpty(), { it.name }, { m -> m.machines.joinToString(" · ") { it.nozzle + " mm" } },
+                    image = { it.cover }) { m ->
                     model = m; machineName = defaultMachine(m)
                     conn = SetupGuides.connectionsFor(m.vendor, m.name, flavor(m)).first()
                     step = 2
@@ -137,6 +139,8 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Panel(m.name) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { PrinterImage(m.cover, 160.dp) }
+                            Spacer(Modifier.height(8.dp))
                             Text("Nozzle", fontSize = 12.sp, color = BambuColors.TextDim)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 m.machines.forEach { mp ->
@@ -171,7 +175,14 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                     }
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Panel(g.title) { GuideSteps(g) }
+                        Panel(g.title) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
+                                PrinterImage(m.cover, 64.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text("${m.name}\n${conn.label}", fontSize = 13.sp, color = BambuColors.TextDim)
+                            }
+                            GuideSteps(g)
+                        }
 
                         Panel("Printer details") {
                             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true,
@@ -260,14 +271,16 @@ private fun Field(value: String, onChange: (String) -> Unit, label: String,
 }
 
 @Composable
-private fun <T> ListOf(items: List<T>, title: (T) -> String, subtitle: (T) -> String, onPick: (T) -> Unit) {
+private fun <T> ListOf(items: List<T>, title: (T) -> String, subtitle: (T) -> String,
+                        image: ((T) -> String?)? = null, onPick: (T) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(items) { item ->
             Row(
                 Modifier.fillMaxWidth().background(BambuColors.Panel, RoundedCornerShape(8.dp))
-                    .clickable { onPick(item) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    .clickable { onPick(item) }.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (image != null) { PrinterImage(image(item), 56.dp); Spacer(Modifier.width(12.dp)) }
                 Column(Modifier.weight(1f)) {
                     Text(title(item), fontSize = 15.sp)
                     Text(subtitle(item), fontSize = 11.sp, color = BambuColors.TextDim)
