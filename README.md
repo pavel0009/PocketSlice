@@ -3,6 +3,11 @@
 A full slicer and printer controller for Android. The slicing runs **on the phone** using Bambu Studio's own engine (libslic3r). It works with all Bambu Lab printers over LAN, Klipper/Moonraker printers (Creality K1, Voron, Qidi, Elegoo Neptune 4, ...), OctoPrint and PrusaLink. Any other printer works by exporting the G-code to SD/USB. The **Home** tab has a step-by-step connection guide for each printer.
 
 <p align="center">
+  <img src="docs/demo.gif" width="300" alt="PocketSlice demo: arrange and rotate a model, slice it on the phone, then play the nozzle path in Preview"><br>
+  <sub>Recorded on an Android phone (the slicing wait is sped up). <a href="docs/demo.mp4">Watch in full quality (MP4)</a></sub>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/prepare.jpg" width="200" alt="Prepare: the plate with the compact dock">
   <img src="docs/screenshots/preview-supports.jpg" width="200" alt="Preview: toolpaths with tree supports">
   <img src="docs/screenshots/makerworld.jpg" width="200" alt="MakerWorld inside the app">
@@ -37,7 +42,25 @@ You can also use **Share → PocketSlice** from any app: models land on the plat
 
 ## Supported printers
 
-Every printer profile that ships with Bambu Studio is included, with its own presets, picture and setup guide.
+**189 printer models from 14 brands**: every printer profile that ships with Bambu Studio, plus Prusa, Creality K2, Elegoo, Sovol, Anycubic and DIY printers from OrcaSlicer. Each comes with its own presets, picture and setup guide, and anything missing can be added as a custom printer.
+
+<p align="center"><img src="docs/screenshots/printers.jpg" alt="Supported printer brands" width="100%"></p>
+
+### What works with each connection
+
+| | Bambu Lab (LAN) | Klipper / Moonraker | OctoPrint | PrusaLink | USB / SD card |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Slice on the phone | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Upload the file | ✓ | ✓ | ✓ | ✓ | export |
+| Start the print from the phone | ✓ ¹ | ✓ | ✓ | ✓ | – |
+| Live status and progress | ✓ | ✓ | ✓ | ✓ | – |
+| Pause / resume / stop | ✓ ¹ | ✓ | ✓ | ✓ | – |
+| Temperatures, speed, fans | ✓ ¹ | – | – | – | – |
+| AMS slots and multi-colour | ✓ | – | – | – | – |
+| Camera | A1, A1 mini, P1P, P1S | – | – | – | – |
+| Pause at a layer (Preview) | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+¹ Needs LAN-only + Developer Mode on the printer. Without it, PocketSlice uploads the file (*Send only*) and you start it on the printer's screen.
 
 | Brand | Models | How PocketSlice sends prints |
 |---|---|---|
