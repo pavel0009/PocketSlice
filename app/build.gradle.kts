@@ -11,17 +11,26 @@ val depsPrefix = (findProperty("pocketslice.depsPrefix") as String?).orEmpty()
 // When it exists, Gradle just packages it instead of building the UI-only native stub.
 val prebuiltEngine = file("src/main/jniLibs/arm64-v8a/libpocketslice.so").exists()
 
+// Release signing: keystore.properties in the project root (never committed, see .gitignore):
+//   storeFile=/Users/you/keys/pocketslice-upload.jks
+//   storePassword=...
+//   keyAlias=upload
+//   keyPassword=...
+val signingProps = java.util.Properties().apply {
+    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+
 android {
     namespace = "com.pavel.pocketslice"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.pavel.pocketslice"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36   // Google Play: new apps must target Android 16 (API 36)
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         ndk {
             // Bambu's engine is heavy; ship arm64 only (every modern phone).
@@ -46,8 +55,18 @@ android {
         }
     }
 
+    signingConfigs {
+        if (signingProps.getProperty("storeFile") != null) create("release") {
+            storeFile = file(signingProps.getProperty("storeFile"))
+            storePassword = signingProps.getProperty("storePassword")
+            keyAlias = signingProps.getProperty("keyAlias")
+            keyPassword = signingProps.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

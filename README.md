@@ -89,10 +89,6 @@ Fully tested so far: **Bambu Lab A1**. The other connections follow each system'
 
 Known limits: the in-app camera works on the A1 / A1 mini / P1P / P1S (other Bambu models use RTSP, not yet supported). Multi-colour works per object on single-nozzle printers with an AMS; painting colours onto parts of one object, and two-nozzle Bambu printers (H2D, H2C, X2D, ...), are not supported yet. Painted supports saved inside Bambu projects are not read yet (paint them again in the app).
 
-## Free and Pro
-
-PocketSlice is free: slicing, every printer, sending prints and the model libraries. A one-time **Pro** unlock (Google Play) adds auto-arrange, advanced process settings, multi-colour printing and the camera on more printers. Debug builds have a switch to test Pro.
-
 ## Bambu Lab printer setup (once)
 
 **Without Developer Mode (Send only):** turn on *Send only* in Device → Send print. The app uploads the sliced file over LAN using the access code, and you start it on the printer's screen (Print files). Status and the camera still work.
@@ -153,7 +149,7 @@ app/src/main/java/com/pavel/pocketslice/
   slicer/                JNI bridge, G-code parser, .gcode.3mf packager
   printer/               FTPS upload, MQTT control, SSDP discovery, camera, cert pinning
   ui/                    Home / Prepare / Preview / Device screens, model browser, tour
-  billing/               Google Play one-time Pro unlock
+  billing/               Google Play billing
 app/src/main/cpp/        JNI wrapper around libslic3r (stub when the engine isn't configured)
 native/                  dependency cross-compile script and notes
 tools/                   profile flattener
