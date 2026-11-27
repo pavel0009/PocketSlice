@@ -2,14 +2,36 @@
 
 A full slicer and printer controller for Android. The slicing runs **on the phone** using Bambu Studio's own engine (libslic3r). It works with all Bambu Lab printers over LAN, Klipper/Moonraker printers (Creality K1, Voron, Qidi, Elegoo Neptune 4, ...), OctoPrint and PrusaLink. Any other printer works by exporting the G-code to SD/USB. The **Home** tab has a step-by-step connection guide for each printer.
 
+<p align="center">
+  <img src="docs/screenshots/prepare.jpg" width="200" alt="Prepare: the plate with the compact dock">
+  <img src="docs/screenshots/preview-supports.jpg" width="200" alt="Preview: toolpaths with tree supports">
+  <img src="docs/screenshots/makerworld.jpg" width="200" alt="MakerWorld inside the app">
+  <img src="docs/screenshots/device.jpg" width="200" alt="Device: AMS slots and sending a print">
+</p>
+
 > PocketSlice is an independent project. It is not affiliated with or endorsed by Bambu Lab. "Bambu Lab" and "Bambu Studio" are trademarks of their owners.
 
 | Tab | What it does |
 |---|---|
-| **Home** | New project, open a model, recent models, **My printers** (switch the active printer), and an **Add printer** wizard: brand → model (with pictures) → nozzle → connection, then a step-by-step setup guide for that printer and a connection test |
-| **Prepare** | Import STL / 3MF (including Bambu Studio projects), 3D plate view, move/rotate gizmos on the model, scale, lay flat (pick a face), auto-arrange with optional rotation, undo/redo, duplicate, the printer's own filament and process presets, quick process settings |
-| **Preview** | Toolpath view coloured by line type (same legend as Bambu Studio), layer range slider, print time and filament use, export `.gcode.3mf` (Bambu) or `.gcode` (other printers) |
+| **Home** | New project, open a model, **MakerWorld / Printables / Thingiverse** inside the app, a **History** of opened and downloaded models, **My printers** (switch the active printer), and an **Add printer** wizard: brand → model (with pictures) → nozzle → connection, then a step-by-step setup guide and a connection test |
+| **Prepare** | Import STL / 3MF / ZIP (including Bambu Studio and OrcaSlicer projects with their settings), 3D plate view, move/rotate gizmos, scale (with decimals), lay flat, split into parts, multi-select, compact auto-arrange, undo/redo, **support painting**, **multi-colour (AMS)**, the printer's own filament and process presets, custom filaments and printers |
+| **Preview** | Toolpaths coloured by line type or by filament, prime tower, hide supports, layer range slider, **nozzle path player**, **pause at a layer**, print time and filament use, export `.gcode.3mf` (Bambu) or `.gcode` (other printers) |
 | **Device** | Live status, temperatures and progress, pause/resume/stop, and upload + start prints. Bambu Lab adds printer discovery, AMS slots, camera (A1 / P1), speed modes and Send only. Also sends any `.gcode.3mf` / `.gcode` you already have |
+
+### Highlights
+
+| | |
+|---|---|
+| <img src="docs/screenshots/scale.jpg" width="220"> | **Bambu Studio projects open as the designer saved them.** A 3MF from MakerWorld keeps its scale (e.g. 107.14 %) and orientation, and PocketSlice offers to use the designer's process, plate type, filaments and colours (*Use project settings*). |
+| <img src="docs/screenshots/preview-supports.jpg" width="220"> | **Supports that behave.** Before slicing, PocketSlice checks for parts that start in mid-air and asks whether to add tree or normal supports, only from the build plate by default. You can also paint where supports must or must not go. |
+| <img src="docs/screenshots/multi-select.jpg" width="220"> | **Many objects at once.** Multi-select, move/scale/delete together, and a compact auto-arrange that packs parts into a tight block. Models made of several bodies (a case with lid and base) can be split into parts and laid flat. |
+| <img src="docs/screenshots/add-printer.jpg" width="220"> | **Any printer.** Every Bambu Studio printer profile plus Prusa, Creality K2, Elegoo, Sovol, Anycubic and DIY printers from OrcaSlicer, each with a picture and its own setup guide. |
+
+**Multi-colour printing:** add filaments 2, 3, ... (up to 16), pick a colour for each selected object from the colour bar, or load the spools straight from the AMS. PocketSlice works out the purge volumes from the colours, places the prime tower in a free corner and tells the printer which AMS slot feeds each filament.
+
+**Model libraries:** MakerWorld, Printables and Thingiverse open inside the app. *Download 3MF* (or *Open in Bambu Studio*) puts the model on the plate, ZIPs are unpacked, and every download is kept in the History so it opens again without the site. MakerWorld opens as its desktop page so the print-profile 3MF is offered, not only the raw STL files.
+
+**Remote access:** PocketSlice talks to printers on your local network. Bambu Lab's cloud does not let third-party apps start prints, so away from home use a VPN such as Tailscale to reach your home network. Klipper and OctoPrint printers also work through Obico or OctoEverywhere.
 
 You can also use **Share → PocketSlice** from any app: models land on the plate, and sliced files go straight to the active printer.
 
@@ -42,7 +64,11 @@ Every printer profile that ships with Bambu Studio is included, with its own pre
 
 Fully tested so far: **Bambu Lab A1**. The other connections follow each system's public API. Please open an issue if something doesn't work with your printer.
 
-Known limits: the in-app camera works on the A1 / A1 mini / P1P / P1S (other Bambu models use RTSP, not yet supported). Multi-nozzle Bambu printers (H2D, H2C, X2D, ...) slice with a single filament for now.
+Known limits: the in-app camera works on the A1 / A1 mini / P1P / P1S (other Bambu models use RTSP, not yet supported). Multi-colour works per object on single-nozzle printers with an AMS; painting colours onto parts of one object, and two-nozzle Bambu printers (H2D, H2C, X2D, ...), are not supported yet. Painted supports saved inside Bambu projects are not read yet (paint them again in the app).
+
+## Free and Pro
+
+PocketSlice is free: slicing, every printer, sending prints and the model libraries. A one-time **Pro** unlock (Google Play) adds auto-arrange, advanced process settings, multi-colour printing and the camera on more printers. Debug builds have a switch to test Pro.
 
 ## Bambu Lab printer setup (once)
 
@@ -90,6 +116,8 @@ python3 tools/flatten_profiles.py ../BambuStudio/resources/profiles app/src/main
     --orca ../OrcaSlicer/resources/profiles Prusa,Creality,Elegoo,Sovol,Anycubic,Custom
 ```
 
+Screenshots for this README live in `docs/screenshots/`.
+
 ## Project layout
 
 ```
@@ -97,11 +125,12 @@ app/src/main/java/com/pavel/pocketslice/
   MainActivity.kt        top bar, tabs, share/open intents
   AppViewModel.kt        all app state: presets, plate, slicing, printer
   profiles/              loads flattened Bambu presets and writes engine configs
-  model/                 STL + 3MF loaders, plate objects
+  model/                 STL + 3MF loaders (incl. project settings), plate objects, arranger, body splitting
   render/                OpenGL ES 3 plate and toolpath renderer, touch controls
   slicer/                JNI bridge, G-code parser, .gcode.3mf packager
   printer/               FTPS upload, MQTT control, SSDP discovery, camera, cert pinning
-  ui/                    Prepare / Preview / Device screens
+  ui/                    Home / Prepare / Preview / Device screens, model browser, tour
+  billing/               Google Play one-time Pro unlock
 app/src/main/cpp/        JNI wrapper around libslic3r (stub when the engine isn't configured)
 native/                  dependency cross-compile script and notes
 tools/                   profile flattener
