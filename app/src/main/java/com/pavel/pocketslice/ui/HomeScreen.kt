@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -71,6 +72,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel, onOpenModel: () -> Unit, onSend
             val active = state.activePrinter
             Text(if (active != null) "Printing to ${active.name}" else "Slice on your phone, print over Wi-Fi",
                 fontSize = 13.sp, color = BambuColors.TextDim)
+            TextButton(onClick = vm::startTour, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                Text("Show the quick tour", fontSize = 12.sp)
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -81,8 +85,13 @@ fun HomeScreen(state: UiState, vm: AppViewModel, onOpenModel: () -> Unit, onSend
             ActionCard(Icons.Default.Upload, "Send file", Modifier.weight(1f), onSendFile)
         }
 
-        Panel("My printers", trailing = {
-            TextButton(onClick = { editing = null; wizard = true }) {
+        ModelSitesPanel(vm)
+
+        Panel("My printers", modifier = Modifier.tourTarget("printers"), trailing = {
+            TextButton(onClick = {
+                if (state.printers.isEmpty()) { editing = null; wizard = true }
+                else vm.withPro("Add more than one printer") { editing = null; wizard = true }
+            }) {
                 Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Add")
             }
         }) {
@@ -107,13 +116,34 @@ fun HomeScreen(state: UiState, vm: AppViewModel, onOpenModel: () -> Unit, onSend
         }
 
         if (state.recent.isNotEmpty()) {
-            Panel("Recent models") {
-                state.recent.forEach { r ->
+            var filter by remember { mutableStateOf(0) }   // 0 all, 1 from the phone, 2 downloaded from sites
+            Panel("History") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("All", "My files", "Downloaded").forEachIndexed { i, l ->
+                        androidx.compose.material3.FilterChip(selected = filter == i, onClick = { filter = i },
+                            label = { Text(l, fontSize = 12.sp) })
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { vm.clearRecent(downloadsOnly = filter == 2) }) { Text("Clear", fontSize = 12.sp) }
+                }
+                val shown = state.recent.filter { filter == 0 || (filter == 1) == it.source.isEmpty() }
+                if (shown.isEmpty()) Text("Nothing here yet", fontSize = 12.sp, color = BambuColors.TextDim)
+                shown.forEach { r ->
                     Row(
                         Modifier.fillMaxWidth().clickable { vm.openRecent(r) }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(r.name, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.weight(1f)) {
+                            Text(r.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val whenText = if (r.time > 0) android.text.format.DateUtils.getRelativeTimeSpanString(
+                                r.time, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString() else ""
+                            Text(listOf(if (r.source.isEmpty()) "From your phone" else "Downloaded from ${r.source}", whenText)
+                                .filter { it.isNotEmpty() }.joinToString(" · "),
+                                fontSize = 11.sp, color = if (r.source.isEmpty()) BambuColors.TextDim else BambuColors.Green)
+                        }
+                        if (r.source.isNotEmpty()) IconButton(onClick = { vm.shareRecent(r) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Share, "Share file", Modifier.size(16.dp), tint = BambuColors.TextDim)
+                        }
                         IconButton(onClick = { vm.removeRecent(r) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.Close, "Remove", Modifier.size(16.dp), tint = BambuColors.TextDim)
                         }

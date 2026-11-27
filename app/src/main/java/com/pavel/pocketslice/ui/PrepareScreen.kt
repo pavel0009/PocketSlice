@@ -2,6 +2,15 @@ package com.pavel.pocketslice.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +42,8 @@ import androidx.compose.material.icons.filled.Rotate90DegreesCcw
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Check
@@ -44,6 +55,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -77,6 +90,8 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
     var rotLabel by remember { mutableStateOf<String?>(null) }
     var transformTab by remember { mutableStateOf(0) }   // 0 rotate, 1 move, 2 scale, 3 lay flat
     val activeTool = if (transformOpen) transformTab else -1
+    // a new model was opened: close lay flat / rotate / paint so the first tap only selects it
+    androidx.compose.runtime.LaunchedEffect(state.importCount) { if (state.importCount > 0) transformOpen = false }
     val selectTool: (Int) -> Unit = { t ->
         if (transformOpen && transformTab == t) transformOpen = false
         else { transformTab = t; transformOpen = true }
@@ -89,6 +104,8 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
                 bedWidth = m?.bedWidth ?: 256f, bedDepth = m?.bedDepth ?: 256f,
                 objects = state.objects, selectedId = state.selectedId, selectedIds = state.selection,
                 objectColor = colorToInt(state.filamentColor),
+                filamentColors = (listOf(state.filamentColor) + state.extraFilaments.map { it.color }).map { colorToInt(it) },
+                primeTower = vm.primeTowerBox(state),
                 toolpaths = null, minLayer = 0, maxLayer = Int.MAX_VALUE, hidden = emptySet(),
                 onSelect = vm::select, onMove = vm::moveObject,
                 modifier = Modifier.fillMaxSize(),
@@ -100,6 +117,9 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
                 layFlat = transformOpen && transformTab == 3,
                 onLayFlat = { id, n -> vm.layFlat(id, n) },
                 onDragStart = vm::beginDrag,
+                paintMode = transformOpen && transformTab == 5,
+                brushMm = state.brushMm,
+                onPaint = vm::paintTriangles,
                 onGrab = vm::ensureSelected,
             )
             // top right: undo / redo, and the multi-select controls underneath (never over the plate centre)
@@ -152,6 +172,8 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
             }
             if (transformOpen && transformTab == 4) {
                 ArrangePanel(state, vm, onClose = { transformOpen = false }, modifier = Modifier.align(Alignment.BottomCenter))
+            } else if (transformOpen && transformTab == 5) {
+                SupportPaintPanel(state, vm, onClose = { transformOpen = false }, modifier = Modifier.align(Alignment.BottomCenter))
             } else if (transformOpen) {
                 TransformPanel(state, vm, transformTab, { transformTab = it }, onClose = { transformOpen = false },
                     modifier = Modifier.align(Alignment.BottomCenter))
@@ -161,6 +183,92 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
                     modifier = Modifier.align(Alignment.Center))
             }
         }
+    }
+    state.projectOffer?.let { offer ->
+        val p = offer.settings
+        val colours = p.filaments.map { it.second }
+        val usedSlots = offer.extruders.values.toSet()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = vm::dismissProjectOffer,
+            title = { Text("Use the project's settings?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("\"${p.fileName}\" was saved with its own print settings by the designer.", fontSize = 13.sp)
+                    p.processPreset?.let { Text("Process: $it", fontSize = 12.sp) }
+                    p.printerPreset?.let { Text("Made for: $it", fontSize = 12.sp, color = BambuColors.TextDim) }
+                    if (p.bedType != null) Text("Plate: ${p.bedType}", fontSize = 12.sp, color = BambuColors.TextDim)
+                    if (colours.size > 1 && usedSlots.size > 1) Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Colours:", fontSize = 12.sp)
+                        colours.forEachIndexed { k, c -> if ((k + 1) in usedSlots) ColorDot(c, 16) }
+                        if (!state.pro.isPro) Text(" (Pro)", fontSize = 11.sp, color = BambuColors.Warning)
+                    }
+                    val all = p.processChanges.mapValues { (_, v) -> if (v is org.json.JSONArray) v.optString(0) else v.toString() } + p.objectChanges
+                    if (all.isNotEmpty()) {
+                        Text("${all.size} changed setting(s):", fontSize = 12.sp, color = BambuColors.TextDim)
+                        all.entries.take(8).forEach { (k, v) -> Text("• ${k.replace('_', ' ')}: ${v.take(40)}", fontSize = 12.sp) }
+                        if (all.size > 8) Text("… and ${all.size - 8} more", fontSize = 12.sp, color = BambuColors.TextDim)
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = vm::acceptProjectOffer) { Text("Use project settings") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = vm::dismissProjectOffer) { Text("Keep mine") } },
+        )
+    }
+    state.supportPrompt?.let { p ->
+        var plateOnly by remember { mutableStateOf(true) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = vm::dismissSupportPrompt,
+            title = { Text("Add supports?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text((if (p.objects.size == 1) "\"${p.objects[0]}\" has" else "${p.objects.size} models have") +
+                        " parts that start in mid air or steep overhangs (about ${"%.0f".format(p.areaMm2 / 100f).let { if (it == "0") "<1" else it }} cm²). " +
+                        "Supports are off, so these would print onto nothing and fail.", fontSize = 13.sp)
+                    Text("Tree supports are easier to remove and use less filament; normal supports are sturdier " +
+                        "under large flat overhangs.", fontSize = 12.sp, color = BambuColors.TextDim)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { plateOnly = !plateOnly }) {
+                        androidx.compose.material3.Checkbox(checked = plateOnly, onCheckedChange = { plateOnly = it })
+                        Column {
+                            Text("Only from the build plate", fontSize = 13.sp)
+                            Text("Supports never stand on the model (no marks on its surface). " +
+                                "Turn off for overhangs that sit above other parts of the model.",
+                                fontSize = 11.sp, color = BambuColors.TextDim)
+                        }
+                    }
+                    Button(onClick = { vm.answerSupportPrompt("tree(auto)", plateOnly) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Tree supports (recommended)")
+                    }
+                    androidx.compose.material3.OutlinedButton(onClick = { vm.answerSupportPrompt("normal(auto)", plateOnly) },
+                        modifier = Modifier.fillMaxWidth()) { Text("Normal supports") }
+                    androidx.compose.material3.OutlinedButton(onClick = { vm.dismissSupportPrompt(); selectTool(5) },
+                        modifier = Modifier.fillMaxWidth()) { Text("Paint them myself") }
+                    androidx.compose.material3.TextButton(onClick = { vm.answerSupportPrompt(null) },
+                        modifier = Modifier.fillMaxWidth()) { Text("Slice without supports", color = BambuColors.TextDim) }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    state.splitOffer?.let { offer ->
+        var layFlat by remember { mutableStateOf(true) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = vm::dismissSplitOffer,
+            title = { Text("Separate the parts?") },
+            text = {
+                Column {
+                    Text("\"${offer.name}\" has ${offer.parts} separate parts (for example a case's top and bottom " +
+                        "modelled together). Print them as separate objects next to each other?", fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)
+                        .clickable { layFlat = !layFlat }) {
+                        androidx.compose.material3.Checkbox(checked = layFlat, onCheckedChange = { layFlat = it })
+                        Text("Lay each part on its flattest face", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { vm.acceptSplitOffer(layFlat) }) { Text("Split & arrange") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = vm::dismissSplitOffer) { Text("Keep as one") } },
+        )
     }
     if (wide) {
         Row(Modifier.fillMaxSize()) {
@@ -182,46 +290,197 @@ fun PrepareScreen(state: UiState, vm: AppViewModel, renderer: PlateRenderer, wid
     }
 }
 
-/** Compact summary of the chosen presets + the Slice button, like Bambu Handy. */
+/**
+ * Compact dock (design A): filament, plate and quality chips, a settings button and Slice.
+ * Each chip opens a small picker, so the 3D plate keeps most of the screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhoneBottomBar(state: UiState, vm: AppViewModel, onOpenSettings: () -> Unit) {
+    var filamentSheet by remember { mutableStateOf(false) }
+    var plateMenu by remember { mutableStateOf(false) }
+    var qualityMenu by remember { mutableStateOf(false) }
+    val canSlice = state.objects.isNotEmpty() && state.slice !is SliceState.Running
+    val bambu = state.machine?.isBambu == true
+    val slot = state.printOptions.amsSlot
+
     Column(
-        Modifier.fillMaxWidth().background(BambuColors.Panel).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().background(BambuColors.Panel, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+            .tourTarget("drawer").padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        FilamentPlateBar(state, vm)
-        Row(
-            Modifier.fillMaxWidth().background(BambuColors.PanelRaised, RoundedCornerShape(8.dp))
-                .clickable(onClick = onOpenSettings).padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ColorDot(state.filamentColor, 14)
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    state.machine?.name?.removePrefix("Bambu Lab ") ?: "Printer",
-                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    listOfNotNull(
-                        state.filament?.name?.substringBefore(" @"),
-                        state.process?.name?.substringBefore(" @"),
-                    ).joinToString("  ·  "),
-                    fontSize = 11.sp, color = BambuColors.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+        // colour bar: with an object selected, tap a colour to print it with that filament
+        val sel = state.objects.filter { it.id in state.selection || it.id == state.selectedId }
+        if (sel.isNotEmpty()) ColourBar(state, vm, sel, bambu)
+        state.projectName?.let { name ->
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
+                .background(BambuColors.PanelRaised, RoundedCornerShape(10.dp)).padding(start = 10.dp)) {
+                Text("Project settings: $name · ${state.projectOverrides.size} change(s)", fontSize = 12.sp,
+                    color = BambuColors.Green, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                androidx.compose.material3.TextButton(onClick = vm::clearProjectSettings) { Text("Clear", fontSize = 12.sp) }
             }
-            Icon(Icons.Default.Tune, "Settings", tint = BambuColors.TextDim, modifier = Modifier.size(20.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            // filament (+ AMS slot on Bambu printers)
+            DockChip(Modifier.weight(1f), onClick = { filamentSheet = true }, leading = {
+                Row(horizontalArrangement = Arrangement.spacedBy((-4).dp)) {
+                    (listOf(state.filamentColor) + state.extraFilaments.map { it.color }).take(4).forEach { ColorDot(it, 12) }
+                }
+            }) {
+                if (state.extraFilaments.isNotEmpty()) {
+                    Text("${state.extraFilaments.size + 1} filaments", fontSize = 13.sp, maxLines = 1)
+                } else {
+                    Text(state.filament?.name?.substringBefore(" @") ?: "Filament", fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (bambu) Text(if (slot == null) " · Ext" else " · AMS ${slot + 1}", fontSize = 12.sp, color = BambuColors.TextDim, maxLines = 1)
+                }
+            }
+            // plate type
+            Box {
+                DockChip(Modifier, onClick = { plateMenu = true },
+                    leading = { Icon(Icons.Default.GridView, null, Modifier.size(15.dp), tint = BambuColors.TextDim) }) {
+                    Text(plateShort(state.printOptions.bedType), fontSize = 13.sp, maxLines = 1)
+                }
+                DropdownMenu(plateMenu, { plateMenu = false }) {
+                    com.pavel.pocketslice.BedType.entries.forEach { b ->
+                        DropdownMenuItem(text = { Text(b.label) }, onClick = { vm.setBedType(b); plateMenu = false },
+                            trailingIcon = { if (b == state.printOptions.bedType) Icon(Icons.Default.Check, null, tint = BambuColors.Green) })
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            // print quality preset
+            Box(Modifier.weight(1f)) {
+                DockChip(Modifier.fillMaxWidth(), onClick = { qualityMenu = true },
+                    leading = { Icon(Icons.Default.Layers, null, Modifier.size(15.dp), tint = BambuColors.TextDim) }) {
+                    Text(state.process?.name?.substringBefore(" @") ?: "Quality", fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
+                DropdownMenu(qualityMenu, { qualityMenu = false }) {
+                    state.machine?.processes.orEmpty().forEach { p ->
+                        DropdownMenuItem(text = { Text(p.name.substringBefore(" @"), fontSize = 14.sp) },
+                            onClick = { vm.selectProcess(p); qualityMenu = false },
+                            trailingIcon = { if (p.name == state.process?.name) Icon(Icons.Default.Check, null, tint = BambuColors.Green) })
+                    }
+                }
+            }
+            // everything else
+            DockChip(Modifier, onClick = onOpenSettings, arrow = false,
+                leading = { Icon(Icons.Default.Tune, "All settings", Modifier.size(17.dp), tint = BambuColors.Text) }) {
+                Text("All", fontSize = 13.sp)
+            }
         }
         Button(
-            onClick = vm::slice,
-            enabled = state.objects.isNotEmpty() && state.slice !is SliceState.Running,
-            shape = RoundedCornerShape(8.dp),
-            contentPadding = PaddingValues(vertical = 10.dp),
-            modifier = Modifier.fillMaxWidth(),
+            onClick = vm::slice, enabled = canSlice, shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(vertical = 11.dp),
+            modifier = Modifier.fillMaxWidth().tourTarget("slice"),
         ) {
-            Text(if (state.objects.isEmpty()) "Add a model to slice" else "Slice plate", fontSize = 14.sp)
+            if (state.objects.isNotEmpty()) { Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)) }
+            Text(if (state.objects.isEmpty()) "Add a model to slice" else "Slice plate", fontSize = 15.sp)
         }
     }
+
+    if (filamentSheet) {
+        ModalBottomSheet(onDismissRequest = { filamentSheet = false }, containerColor = BambuColors.Background,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Filament", fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                if (bambu) FilamentPlateBar(state, vm, showPlate = false)
+                FilamentField(state, vm)
+                Text("Colour", fontSize = 12.sp, color = BambuColors.TextDim)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    swatches.forEach { c -> ColorDot(c, 28, onClick = { vm.setFilamentColor(c) }, selected = c.equals(state.filamentColor, true)) }
+                }
+                // ---- multi-colour: filament 2..N and which filament each object uses
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Multi-colour", fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f))
+                    androidx.compose.material3.TextButton(onClick = { vm.addFilament() }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)); Text(" Add filament", fontSize = 13.sp)
+                    }
+                }
+                if (state.extraFilaments.isEmpty()) {
+                    Text("Add more filaments to print objects in different colours from the AMS. " +
+                        "Then select an object and pick its filament.", fontSize = 11.sp, color = BambuColors.TextDim)
+                } else {
+                    state.extraFilaments.forEachIndexed { k, f -> ExtraFilamentRow(state, vm, k + 2, f) }
+                    val sel = state.objects.filter { it.id in state.selection || it.id == state.selectedId }
+                    Text(if (sel.isEmpty()) "Select an object on the plate to choose its filament"
+                         else "Selected (${sel.size}) print with:", fontSize = 12.sp, color = BambuColors.TextDim)
+                    if (sel.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val colors = listOf(state.filamentColor) + state.extraFilaments.map { it.color }
+                        colors.forEachIndexed { k, c ->
+                            val on = sel.all { it.filament == k }
+                            Row(
+                                Modifier.height(34.dp).background(if (on) BambuColors.GreenDark else BambuColors.PanelRaised, RoundedCornerShape(17.dp))
+                                    .clickable { vm.setObjectFilament(k + 1) }.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) { ColorDot(c, 16); Text("${k + 1}", fontSize = 13.sp) }
+                        }
+                    }
+                    Text("A prime tower is added to purge between colours. Slots A1-A4 tell the printer which AMS " +
+                        "spool feeds each filament.", fontSize = 11.sp, color = BambuColors.TextDim)
+                }
+            }
+        }
+    }
+}
+
+/** Numbered colour circles for the selected object(s), plus "+" (new colour) and "AMS" (use the loaded spools). */
+@Composable
+private fun ColourBar(state: UiState, vm: AppViewModel, sel: List<com.pavel.pocketslice.model.PlateObject>, bambu: Boolean) {
+    val colors = listOf(state.filamentColor) + state.extraFilaments.map { it.color }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(if (sel.size == 1) "Colour" else "Colour (${sel.size})", fontSize = 12.sp, color = BambuColors.TextDim)
+        colors.forEachIndexed { k, c ->
+            val on = sel.all { it.filament == k }
+            val argb = colorToInt(c)
+            val light = ((argb shr 16 and 0xff) * 299 + (argb shr 8 and 0xff) * 587 + (argb and 0xff) * 114) / 1000 > 150
+            Box(
+                Modifier.size(34.dp)
+                    .border(if (on) 3.dp else 1.dp, if (on) Color.White else BambuColors.TextDim.copy(alpha = 0.5f), CircleShape)
+                    .padding(if (on) 4.dp else 2.dp)
+                    .background(Color(argb or (0xFF shl 24)), CircleShape)
+                    .clickable { vm.setObjectFilament(k + 1) },
+                contentAlignment = Alignment.Center,
+            ) { Text("${k + 1}", fontSize = 12.sp, color = if (light) Color.Black else Color.White) }
+        }
+        Box(
+            Modifier.size(34.dp).border(1.dp, BambuColors.TextDim, CircleShape).clickable { vm.addFilamentForSelection() },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Default.Add, "New colour for the selection", tint = BambuColors.Text, modifier = Modifier.size(18.dp)) }
+        if (bambu) Text("Use AMS", fontSize = 12.sp, color = BambuColors.Green,
+            modifier = Modifier.clickable { vm.loadFilamentsFromAms() }.padding(horizontal = 6.dp, vertical = 8.dp))
+    }
+}
+
+/** One rounded chip of the dock. */
+@Composable
+private fun DockChip(modifier: Modifier, onClick: () -> Unit, leading: @Composable () -> Unit, arrow: Boolean = true,
+                     content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.height(40.dp).background(BambuColors.PanelRaised, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        leading()
+        content()
+        if (arrow) Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), tint = BambuColors.TextDim)
+    }
+}
+
+private fun plateShort(b: com.pavel.pocketslice.BedType) = when (b) {
+    com.pavel.pocketslice.BedType.TEXTURED_PEI -> "Textured PEI"
+    com.pavel.pocketslice.BedType.SMOOTH_PEI -> "Smooth PEI"
+    com.pavel.pocketslice.BedType.COOL -> "Cool"
+    com.pavel.pocketslice.BedType.ENGINEERING -> "Engineering"
+    com.pavel.pocketslice.BedType.SUPERTACK -> "SuperTack"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -245,24 +504,28 @@ private fun PlateToolbar(
     val has = state.objects.isNotEmpty()
     val sel = state.selectedId != null || state.selection.isNotEmpty()
     Column(
-        modifier.background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp)
+        modifier.tourTarget("tools").background(BambuColors.Panel.copy(alpha = 0.9f), RoundedCornerShape(10.dp)).padding(4.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        ToolButton(Icons.Default.Add, "Add") { onImport() }
+        Box(Modifier.tourTarget("add")) { ToolButton(Icons.Default.Add, "Add") { onImport() } }
         if (expanded) {
             if (state.objects.size > 1) ToolButton(Icons.Default.SelectAll, "Select several objects", active = state.multiSelect) {
-                vm.setMultiSelect(!state.multiSelect)
+                vm.withPro("Select and edit several objects at once") { vm.setMultiSelect(!state.multiSelect) }
             }
             if (has) {
-                ToolButton(Icons.Default.GridView, "Arrange", active = activeTool == 4) { onTool(4) }
+                ToolButton(Icons.Default.GridView, "Arrange", active = activeTool == 4) {
+                    if (activeTool == 4) onTool(4) else vm.withPro("Auto arrange the plate") { onTool(4) }
+                }
                 ToolDivider()
                 ToolButton(Icons.Default.OpenWith, "Move", active = activeTool == 1) { onTool(1) }
                 ToolButton(Icons.Default.Rotate90DegreesCcw, "Rotate", active = activeTool == 0) { onTool(0) }
                 ToolButton(Icons.Default.PhotoSizeSelectSmall, "Scale", active = activeTool == 2) { onTool(2) }
                 ToolButton(Icons.Default.VerticalAlignBottom, "Lay flat on a face", active = activeTool == 3) { onTool(3) }
+                ToolButton(Icons.Default.Brush, "Paint supports", active = activeTool == 5) { onTool(5) }
                 ToolDivider()
                 if (sel) {
+                    ToolButton(Icons.Default.CallSplit, "Split into parts") { vm.splitSelected(layFlat = true) }
                     ToolButton(Icons.Default.ContentCopy, "Duplicate") { vm.duplicateSelected() }
                     ToolButton(Icons.Default.Delete, "Delete") { vm.deleteSelected() }
                 }
@@ -276,6 +539,7 @@ private fun PlateToolbar(
                 1 -> ToolButton(Icons.Default.OpenWith, "Move", active = true) { onTool(1) }
                 2 -> ToolButton(Icons.Default.PhotoSizeSelectSmall, "Scale", active = true) { onTool(2) }
                 3 -> ToolButton(Icons.Default.VerticalAlignBottom, "Lay flat on a face", active = true) { onTool(3) }
+                5 -> ToolButton(Icons.Default.Brush, "Paint supports", active = true) { onTool(5) }
                 4 -> ToolButton(Icons.Default.GridView, "Arrange", active = true) { onTool(4) }
             }
         }
@@ -319,8 +583,7 @@ private fun SettingsSidebar(state: UiState, vm: AppViewModel, modifier: Modifier
         Panel("Filament & plate") {
             FilamentPlateBar(state, vm)
             Spacer(Modifier.height(8.dp))
-            PresetDropdown("Filament", state.filament, state.machine?.filaments.orEmpty(), { it.name }, vm::selectFilament,
-                leading = { ColorDot(it.color.ifEmpty { "#888888" }, 12) })
+            FilamentField(state, vm)
             Spacer(Modifier.height(6.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 swatches.forEach { c ->

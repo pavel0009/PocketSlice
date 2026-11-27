@@ -36,6 +36,16 @@ class PlateRenderer : GLSurfaceView.Renderer {
     @Volatile var selectedId: Long? = null
     @Volatile var selectedIds: Set<Long> = emptySet()
     @Volatile var objectColor = floatArrayOf(0.0f, 0.68f, 0.26f, 1f)
+    /** Colour of filament 1..N (RGBA); objects are drawn in their filament's colour. */
+    @Volatile var filamentColors: List<FloatArray> = emptyList()
+    /** Preview: colour toolpaths by filament (multi-colour prints) instead of by line type. */
+    @Volatile var colorByFilament = false
+    /** Preview colours for filament 0..N-1 of the sliced file. */
+    @Volatile var pathFilamentColors: List<FloatArray> = emptyList()
+    /** Prepare: where the prime tower will go (x, y, width, depth, height), or null. */
+    @Volatile var primeTower: FloatArray? = null
+    private var towerGpu: GpuMesh? = null
+    private var colorModeApplied: Any? = null
 
     // ---- rotation gizmo (Bambu Studio style rings: X red, Y green, Z blue)
     @Volatile var gizmoEnabled = false
@@ -70,6 +80,12 @@ class PlateRenderer : GLSurfaceView.Renderer {
     private var pathVbo = 0
     @Volatile var maxLayer = Int.MAX_VALUE
     @Volatile var minLayer = 0
+    /** Support painting: touches on the model paint instead of rotating the view. */
+    @Volatile var paintMode = false
+    /** Brush radius in mm. */
+    @Volatile var brushMm = 4f
+    /** Nozzle-path player: how many moves of the top layer to show (-1 = the whole layer). */
+    @Volatile var moveLimit = -1
     @Volatile var hiddenFeatures: Set<Feature> = emptySet()
     private var hiddenApplied: Set<Feature>? = null
 
@@ -112,7 +128,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         meshProg = GlUtil.program(GlUtil.MESH_VS, GlUtil.MESH_FS)
         lineProg = GlUtil.program(GlUtil.LINE_VS, GlUtil.LINE_FS)
-        meshCache.clear()
+        meshCache.clear(); towerGpu = null
         faceCache.clear()
         bedDirty = true
         pathVbo = 0
@@ -136,7 +152,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
         if (bedDirty) buildBed()
         drawBed()
         when (mode) {
-            Mode.PREPARE -> { drawObjects(); drawLayFlatFaces(); drawGizmo() }
+            Mode.PREPARE -> { drawObjects(); drawPrimeTower(); drawPaint(); drawLayFlatFaces(); drawGizmo() }
             Mode.PREVIEW -> drawToolpaths()
         }
     }
@@ -224,7 +240,9 @@ class PlateRenderer : GLSurfaceView.Renderer {
         val list = objects
         // drop GPU meshes no longer on the plate
         val live = list.map { it.mesh }.toSet()
-        meshCache.keys.filter { it !in live }.forEach { GlUtil.deleteVbo(meshCache.remove(it)!!.vbo) }
+        val keepTower = towerGpu
+        meshCache.entries.filter { it.key !in live && it.value !== keepTower }.map { it.key }
+            .forEach { GlUtil.deleteVbo(meshCache.remove(it)!!.vbo) }
 
         GLES30.glUseProgram(meshProg)
         val uMvp = GLES30.glGetUniformLocation(meshProg, "uMvp")
@@ -239,8 +257,13 @@ class PlateRenderer : GLSurfaceView.Renderer {
             val outside = isOutside(obj)
             val c = when {
                 outside -> floatArrayOf(0.9f, 0.35f, 0.3f, 1f)
-                obj.id == selectedId || obj.id in selectedIds -> floatArrayOf(0.35f, 0.85f, 0.5f, 1f)
-                else -> objectColor
+                obj.id == selectedId || obj.id in selectedIds ->
+                    // multi-colour plate: keep the filament's colour visible, just lighter
+                    if (filamentColors.size > 1) filamentColors.getOrNull(obj.filament)?.let { b ->
+                        floatArrayOf(b[0] + (1 - b[0]) * 0.4f, b[1] + (1 - b[1]) * 0.4f, b[2] + (1 - b[2]) * 0.4f, 1f)
+                    } ?: floatArrayOf(0.35f, 0.85f, 0.5f, 1f)
+                    else floatArrayOf(0.35f, 0.85f, 0.5f, 1f)
+                else -> filamentColors.getOrNull(obj.filament) ?: objectColor
             }
             GLES30.glUniform4fv(uColor, 1, c, 0)
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, g.vbo)
@@ -251,6 +274,38 @@ class PlateRenderer : GLSurfaceView.Renderer {
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, g.vertexCount)
         }
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** Translucent box where the slicer will put the prime tower (multi-colour plates). */
+    private fun drawPrimeTower() {
+        val t = primeTower ?: return
+        val g = towerGpu ?: run {
+            val c = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 1f, 0f, 1f, 1f, 1f, 1f, 0f, 1f, 1f)
+            fun v(i: Int) = floatArrayOf(c[i * 3], c[i * 3 + 1], c[i * 3 + 2])
+            val quads = listOf(intArrayOf(0, 3, 2, 1), intArrayOf(4, 5, 6, 7), intArrayOf(0, 1, 5, 4),
+                intArrayOf(2, 3, 7, 6), intArrayOf(1, 2, 6, 5), intArrayOf(3, 0, 4, 7))
+            val tris = ArrayList<Float>()
+            for (q in quads) for (k in intArrayOf(0, 1, 2, 0, 2, 3)) tris.addAll(v(q[k]).toList())
+            gpu(Mesh(tris.toFloatArray())).also { towerGpu = it }
+        }
+        val model = FloatArray(16)
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, t[0], t[1], 0f)
+        Matrix.scaleM(model, 0, t[2], t[3], t[4].coerceAtLeast(1f))
+        GLES30.glUseProgram(meshProg)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(meshProg, "uMvp"), 1, false, mvp, 0)
+        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(meshProg, "uModel"), 1, false, model, 0)
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(meshProg, "uColor"), 0.75f, 0.85f, 0.75f, 0.45f)
+        GLES30.glDepthMask(false)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, g.vbo)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, g.vertexCount)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glDepthMask(true)
     }
 
     private fun faceOverlay(mesh: Mesh): FaceOverlay = faceCache.getOrPut(mesh) {
@@ -362,6 +417,117 @@ class PlateRenderer : GLSurfaceView.Renderer {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
+    // ------------------------------------------------------------------ support painting
+
+    private class PaintGpu(val vbo: Int, val enforce: Int, val block: Int)
+    private val paintCache = java.util.IdentityHashMap<ByteArray, PaintGpu>()
+    private val centroidCache = java.util.IdentityHashMap<Mesh, FloatArray>()
+
+    /** Triangle centres of a mesh (x, y, z per triangle), cached for the brush. */
+    fun centroids(mesh: Mesh): FloatArray = synchronized(centroidCache) {
+        centroidCache.getOrPut(mesh) {
+            val t = mesh.triangles; val n = t.size / 9
+            FloatArray(n * 3).also { c ->
+                for (i in 0 until n) for (k in 0 until 3) c[i * 3 + k] = (t[i * 9 + k] + t[i * 9 + 3 + k] + t[i * 9 + 6 + k]) / 3f
+            }
+        }
+    }
+
+    /** Painted triangles drawn over the model: green = add support, red = block support. */
+    private fun drawPaint() {
+        val live = objects.mapNotNull { it.paint }.toSet()
+        paintCache.keys.filter { it !in live }.forEach { GlUtil.deleteVbo(paintCache.remove(it)!!.vbo) }
+        val painted = objects.filter { it.paint != null }
+        if (painted.isEmpty()) return
+        GLES30.glUseProgram(meshProg)
+        val uMvp = GLES30.glGetUniformLocation(meshProg, "uMvp")
+        val uModel = GLES30.glGetUniformLocation(meshProg, "uModel")
+        val uColor = GLES30.glGetUniformLocation(meshProg, "uColor")
+        GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
+        GLES30.glPolygonOffset(-1.5f, -1.5f)
+        for (obj in painted) {
+            val p = obj.paint!!
+            val g = paintCache.getOrPut(p) {
+                val t = obj.mesh.triangles
+                val data = ArrayList<Float>()
+                var enforce = 0; var block = 0
+                for (pass in 1..2) for (i in p.indices) {
+                    if (p[i].toInt() != pass || i * 9 + 8 >= t.size) continue
+                    val o = i * 9
+                    val ax = t[o + 3] - t[o]; val ay = t[o + 4] - t[o + 1]; val az = t[o + 5] - t[o + 2]
+                    val bx = t[o + 6] - t[o]; val by = t[o + 7] - t[o + 1]; val bz = t[o + 8] - t[o + 2]
+                    var nx = ay * bz - az * by; var ny = az * bx - ax * bz; var nz = ax * by - ay * bx
+                    val l = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-9f); nx /= l; ny /= l; nz /= l
+                    for (v in 0 until 3) { data += t[o + v * 3]; data += t[o + v * 3 + 1]; data += t[o + v * 3 + 2]; data += nx; data += ny; data += nz }
+                    if (pass == 1) enforce += 3 else block += 3
+                }
+                PaintGpu(if (data.isEmpty()) 0 else GlUtil.vbo(data.toFloatArray()), enforce, block)
+            }
+            if (g.vbo == 0) continue
+            val model = modelMatrix(obj)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES30.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
+            GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0)
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, g.vbo)
+            GLES30.glEnableVertexAttribArray(0)
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, 0)
+            GLES30.glEnableVertexAttribArray(1)
+            GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, 12)
+            if (g.enforce > 0) { GLES30.glUniform4f(uColor, 0.2f, 0.85f, 0.95f, 1f); GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, g.enforce) }
+            if (g.block > 0) { GLES30.glUniform4f(uColor, 0.95f, 0.3f, 0.3f, 1f); GLES30.glDrawArrays(GLES30.GL_TRIANGLES, g.enforce, g.block) }
+        }
+        GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** The object, triangle index and hit point (mesh coordinates) under a screen position. */
+    fun pickTriangle(sx: Float, sy: Float): Triple<PlateObject, Int, FloatArray>? {
+        val inv = FloatArray(16)
+        if (!Matrix.invertM(inv, 0, vp, 0)) return null
+        val nx = 2f * sx / width - 1f
+        val ny = 1f - 2f * sy / height
+        val a = FloatArray(4); val b = FloatArray(4)
+        Matrix.multiplyMV(a, 0, inv, 0, floatArrayOf(nx, ny, -1f, 1f), 0)
+        Matrix.multiplyMV(b, 0, inv, 0, floatArrayOf(nx, ny, 1f, 1f), 0)
+        for (i in 0..2) { a[i] /= a[3]; b[i] /= b[3] }
+        var bestT = Float.MAX_VALUE
+        var hit: Triple<PlateObject, Int, FloatArray>? = null
+        for (obj in objects) {
+            val mInv = FloatArray(16)
+            if (!Matrix.invertM(mInv, 0, obj.transform(), 0)) continue
+            val o = FloatArray(4); val f = FloatArray(4)
+            Matrix.multiplyMV(o, 0, mInv, 0, floatArrayOf(a[0], a[1], a[2], 1f), 0)
+            Matrix.multiplyMV(f, 0, mInv, 0, floatArrayOf(b[0], b[1], b[2], 1f), 0)
+            val dx = f[0] - o[0]; val dy = f[1] - o[1]; val dz = f[2] - o[2]
+            val t = obj.mesh.triangles
+            var i = 0
+            while (i + 8 < t.size) {
+                val e1x = t[i + 3] - t[i]; val e1y = t[i + 4] - t[i + 1]; val e1z = t[i + 5] - t[i + 2]
+                val e2x = t[i + 6] - t[i]; val e2y = t[i + 7] - t[i + 1]; val e2z = t[i + 8] - t[i + 2]
+                val px = dy * e2z - dz * e2y; val py = dz * e2x - dx * e2z; val pz = dx * e2y - dy * e2x
+                val det = e1x * px + e1y * py + e1z * pz
+                if (kotlin.math.abs(det) > 1e-12f) {
+                    val id = 1f / det
+                    val sxx = o[0] - t[i]; val syy = o[1] - t[i + 1]; val szz = o[2] - t[i + 2]
+                    val u = (sxx * px + syy * py + szz * pz) * id
+                    if (u in 0f..1f) {
+                        val qx = syy * e1z - szz * e1y; val qy = szz * e1x - sxx * e1z; val qz = sxx * e1y - syy * e1x
+                        val v = (dx * qx + dy * qy + dz * qz) * id
+                        if (v >= 0f && u + v <= 1f) {
+                            val tt = (e2x * qx + e2y * qy + e2z * qz) * id
+                            if (tt in 0f..bestT) {
+                                bestT = tt
+                                hit = Triple(obj, i / 9, floatArrayOf(o[0] + dx * tt, o[1] + dy * tt, o[2] + dz * tt))
+                            }
+                        }
+                    }
+                }
+                i += 9
+            }
+        }
+        return hit
+    }
+
     /** Object transform, plus the live gizmo rotation around the object's centre while dragging. */
     private fun modelMatrix(obj: PlateObject): FloatArray {
         val base = obj.transform()
@@ -463,7 +629,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
         drawGizmoLines(data.toFloatArray())
     }
 
-    private fun drawGizmoLines(data: FloatArray) {
+    private fun drawGizmoLines(data: FloatArray, width: Float = 8f) {
         if (gizmoVbo == 0) {
             val ids = IntArray(1); GLES30.glGenBuffers(1, ids, 0); gizmoVbo = ids[0]
         }
@@ -477,7 +643,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, 28, 12)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)   // rings always on top, like Bambu Studio
-        GLES30.glLineWidth(8f)
+        GLES30.glLineWidth(width)
         GLES30.glDrawArrays(GLES30.GL_LINES, 0, data.size / 7)
         GLES30.glLineWidth(1f)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
@@ -630,9 +796,16 @@ class PlateRenderer : GLSurfaceView.Renderer {
             floatArrayOf(((c shr 16) and 0xff) / 255f, ((c shr 8) and 0xff) / 255f, (c and 0xff) / 255f,
                 if (f in hidden) 0f else 1f)
         }
+        val byTool = colorByFilament && pathFilamentColors.isNotEmpty()
+        val toolColors = pathFilamentColors
+        val travel = Feature.TRAVEL.ordinal
         var o = 0
         for (i in 0 until n) {
-            val c = colors[p.feature[i].toInt()]
+            val fc = colors[p.feature[i].toInt()]
+            val c = if (byTool && p.feature[i].toInt() != travel && fc[3] != 0f) {
+                val t = toolColors[p.tool[i].toInt().coerceIn(0, toolColors.size - 1)]
+                floatArrayOf(t[0], t[1], t[2], 1f)
+            } else fc
             val hide = c[3] == 0f // hidden feature → zero-length line, draws nothing
             for (v0 in 0..1) {
                 val v = if (hide) 0 else v0
@@ -642,7 +815,10 @@ class PlateRenderer : GLSurfaceView.Renderer {
         }
         pathVbo = GlUtil.vbo(data)
         hiddenApplied = hidden
+        colorModeApplied = colorKey()
     }
+
+    private fun colorKey(): Any = colorByFilament to pathFilamentColors.map { it.toList() }
 
     private fun drawToolpaths() {
         if (pathsChanged) {
@@ -651,12 +827,13 @@ class PlateRenderer : GLSurfaceView.Renderer {
             hiddenApplied = null
         }
         val p = paths ?: return
-        if (pathVbo == 0 || hiddenApplied != hiddenFeatures) uploadToolpaths(p)
+        if (pathVbo == 0 || hiddenApplied != hiddenFeatures || colorModeApplied != colorKey()) uploadToolpaths(p)
         val top = maxLayer.coerceIn(0, p.layerCount - 1)
         val bottom = minLayer.coerceIn(0, top)
         val first = p.layerStart[bottom]
         val curStart = p.layerStart[top]
-        val end = p.layerStart[top + 1]
+        val layerEnd = p.layerStart[top + 1]
+        val end = if (moveLimit >= 0) (curStart + moveLimit).coerceIn(curStart, layerEnd) else layerEnd
 
         GLES30.glUseProgram(lineProg)
         GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(lineProg, "uMvp"), 1, false, vp, 0)
@@ -669,6 +846,40 @@ class PlateRenderer : GLSurfaceView.Renderer {
         GLES30.glUniform4f(tint, 1f, 1f, 1f, 1f)
         if (end > curStart) GLES30.glDrawArrays(GLES30.GL_LINES, curStart * 2, (end - curStart) * 2)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        // nozzle marker at the end of the last shown move
+        if (moveLimit >= 0) {
+            val i = (end - 1).coerceAtLeast(curStart)
+            if (i < p.segmentCount) drawNozzle(p.seg[i * 6 + 3], p.seg[i * 6 + 4], p.seg[i * 6 + 5])
+        }
+    }
+
+    /** A small hotend cone with its tip at (x, y, z), drawn on top of everything. */
+    private fun drawNozzle(x: Float, y: Float, z: Float) {
+        val out = ArrayList<Float>()
+        fun line(a: FloatArray, b: FloatArray, c: FloatArray) {
+            out += a[0]; out += a[1]; out += a[2]; out += c[0]; out += c[1]; out += c[2]; out += c[3]
+            out += b[0]; out += b[1]; out += b[2]; out += c[0]; out += c[1]; out += c[2]; out += c[3]
+        }
+        val tipCol = floatArrayOf(1f, 0.35f, 0.2f, 1f)
+        val bodyCol = floatArrayOf(1f, 0.85f, 0.4f, 1f)
+        val tip = floatArrayOf(x, y, z)
+        val r = 2.2f; val h = 4f; val top = 10f; val n = 12
+        val ring = (0 until n).map { k ->
+            val a = (2 * Math.PI * k / n).toFloat()
+            floatArrayOf(x + r * kotlin.math.cos(a), y + r * kotlin.math.sin(a), z + h)
+        }
+        for (k in 0 until n) {
+            line(ring[k], ring[(k + 1) % n], bodyCol)
+            if (k % 3 == 0) {
+                line(tip, ring[k], tipCol)
+                line(ring[k], floatArrayOf(ring[k][0], ring[k][1], z + top), bodyCol)
+            }
+        }
+        for (k in 0 until n) {
+            val a = ring[k]; val b = ring[(k + 1) % n]
+            line(floatArrayOf(a[0], a[1], z + top), floatArrayOf(b[0], b[1], z + top), bodyCol)
+        }
+        drawGizmoLines(out.toFloatArray(), 3f)
     }
 
     // ------------------------------------------------------------------ picking

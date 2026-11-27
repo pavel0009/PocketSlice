@@ -49,5 +49,9 @@ private val compactTypography = Typography().let { t ->
 
 @Composable
 fun PocketSliceTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, typography = compactTypography, content = content)
+    MaterialTheme(colorScheme = scheme, typography = compactTypography) {
+        // Without this, any Text without an explicit colour (and everything in dialogs) defaults to black.
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides BambuColors.Text, content = content)
+    }
 }

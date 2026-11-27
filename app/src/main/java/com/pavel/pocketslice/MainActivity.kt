@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.pavel.pocketslice.render.PlateRenderer
 import com.pavel.pocketslice.ui.DeviceScreen
 import com.pavel.pocketslice.ui.HomeScreen
+import com.pavel.pocketslice.ui.tourTarget
 import com.pavel.pocketslice.ui.PrepareScreen
 import com.pavel.pocketslice.ui.PreviewScreen
 import com.pavel.pocketslice.ui.theme.BambuColors
@@ -71,6 +72,11 @@ class MainActivity : ComponentActivity() {
     /** "Open with" / "Share to" support: models go to the plate, sliced files go to the printer. */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        // a link shared from MakerWorld / Printables / Thingiverse (or any page): open it in the model browser
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val link = Regex("https?://\\S+").find(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty())?.value
+            if (link != null) { vm.openModelSite(link); setIntent(Intent()); return }
+        }
         val uri: Uri = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33)
@@ -122,8 +128,9 @@ fun AppScreen(vm: AppViewModel) {
             TopBar(state, vm, wide)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val openModel = {
-                    importer.launch(arrayOf("model/stl", "model/3mf", "application/sla", "application/vnd.ms-pki.stl",
-                        "application/octet-stream", "application/zip"))
+                    // Any file: browsers save .3mf/.stl under many different types (or none), which greyed them out.
+                    // The loader checks the content itself (STL / 3MF / ZIP) and says so if it isn't a model.
+                    importer.launch(arrayOf("*/*"))
                 }
                 when (state.tab) {
                     Tab.HOME -> HomeScreen(state, vm, onOpenModel = openModel) {
@@ -140,6 +147,9 @@ fun AppScreen(vm: AppViewModel) {
         }
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
         SliceDialog(state, vm)
+        com.pavel.pocketslice.ui.UpgradeDialog(state, vm)
+        com.pavel.pocketslice.ui.TourOverlay(state, vm)
+        com.pavel.pocketslice.ui.ModelBrowser(state, vm)
     }
 }
 
@@ -165,6 +175,7 @@ private fun TopBar(state: UiState, vm: AppViewModel, wide: Boolean) {
                 val sel = t == state.tab
                 Box(
                     Modifier.weight(1f).height(32.dp)
+                        .tourTarget("tab_${t.name}")
                         .background(if (sel) BambuColors.PanelRaised else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
                         .clickable { vm.setTab(t) },
                     contentAlignment = Alignment.Center,

@@ -30,7 +30,11 @@ class PlateSurfaceView(
     private val onDragStart: () -> Unit = {},
     /** Select without toggling (long-press drag, lay-flat tap). */
     private val onGrab: (Long) -> Unit = {},
+    /** Support painting: triangles of an object under the brush. */
+    private val onPaint: (Long, IntArray) -> Unit = { _, _ -> },
 ) : GLSurfaceView(context) {
+
+    private var painting = false
 
     // gizmo drag state
     private var rotAxis: Char? = null
@@ -115,6 +119,7 @@ class PlateSurfaceView(
     })
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (handlePaint(e)) return true
         if (handleGizmo(e)) return true
         scale.onTouchEvent(e)
         gestures.onTouchEvent(e)
@@ -152,6 +157,52 @@ class PlateSurfaceView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { movingId = null; pointers = 0; multiTouch = false }
         }
         return true
+    }
+
+    /**
+     * Support painting: one finger on the model paints, starting a stroke (one undo step);
+     * touching empty space or using two fingers still moves the camera.
+     */
+    private fun handlePaint(e: MotionEvent): Boolean {
+        if (!renderer.paintMode || renderer.mode != PlateRenderer.Mode.PREPARE) { painting = false; return false }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (renderer.pickTriangle(e.x, e.y) == null) return false
+                painting = true
+                onDragStart()
+                dab(e.x, e.y)
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!painting) return false
+                if (e.pointerCount > 1) { painting = false; return false }
+                for (h in 0 until e.historySize) dab(e.getHistoricalX(h), e.getHistoricalY(h))
+                dab(e.x, e.y)
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> { if (painting) { painting = false } ; return false }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { val was = painting; painting = false; return was }
+        }
+        return painting
+    }
+
+    /** Paints every triangle whose centre is within the brush radius of the point under the finger. */
+    private fun dab(x: Float, y: Float) {
+        val (obj, tri, p) = renderer.pickTriangle(x, y) ?: return
+        val r = renderer.brushMm / obj.scale.coerceAtLeast(0.01f)
+        val r2 = r * r
+        val c = renderer.centroids(obj.mesh)
+        val hits = ArrayList<Int>()
+        hits += tri
+        var i = 0
+        while (i < c.size) {
+            val dx = c[i] - p[0]; val dy = c[i + 1] - p[1]; val dz = c[i + 2] - p[2]
+            if (dx * dx + dy * dy + dz * dz <= r2) hits += i / 3
+            i += 3
+        }
+        onPaint(obj.id, hits.toIntArray())
+        requestRender()
     }
 
     /** Dragging along a rotation ring rotates the selected object live; lifting the finger applies it. */

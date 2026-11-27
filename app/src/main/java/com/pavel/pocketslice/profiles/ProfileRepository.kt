@@ -5,7 +5,76 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class PresetRef(val name: String, val file: String, val extra: String = "", val color: String = "")
+data class PresetRef(val name: String, val file: String, val extra: String = "", val color: String = "") {
+    val isCustom: Boolean get() = file.startsWith(CUSTOM_PREFIX)
+}
+
+const val CUSTOM_PREFIX = "custom:"
+const val CUSTOM_MACHINE_PREFIX = "cmachine:"
+const val CUSTOM_VENDOR = "Custom"
+
+/**
+ * A printer that isn't in the library: an existing machine preset ([baseName]) with its bed size,
+ * firmware, G-code and retraction changed. It uses the base printer's filament and process presets.
+ */
+data class CustomMachine(
+    val id: String,
+    val name: String,
+    val baseName: String,
+    val width: Float,
+    val depth: Float,
+    val height: Float,
+    val centerOrigin: Boolean,
+    val flavor: String,               // marlin, klipper, reprapfirmware
+    val startGcode: String?,          // null = base printer's
+    val endGcode: String?,
+    val retractLength: String?,
+    val retractSpeed: String?,
+) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("baseName", baseName)
+        .put("width", width.toDouble()).put("depth", depth.toDouble()).put("height", height.toDouble())
+        .put("centerOrigin", centerOrigin).put("flavor", flavor)
+        .put("startGcode", startGcode ?: JSONObject.NULL).put("endGcode", endGcode ?: JSONObject.NULL)
+        .put("retractLength", retractLength ?: JSONObject.NULL).put("retractSpeed", retractSpeed ?: JSONObject.NULL)
+
+    companion object {
+        private fun JSONObject.str(k: String) = if (isNull(k)) null else optString(k).ifEmpty { null }
+        fun fromJson(o: JSONObject) = CustomMachine(o.getString("id"), o.getString("name"), o.getString("baseName"),
+            o.optDouble("width", 220.0).toFloat(), o.optDouble("depth", 220.0).toFloat(), o.optDouble("height", 250.0).toFloat(),
+            o.optBoolean("centerOrigin"), o.optString("flavor", "marlin"),
+            o.str("startGcode"), o.str("endGcode"), o.str("retractLength"), o.str("retractSpeed"))
+    }
+}
+
+/**
+ * A user's own filament: a system filament preset ([baseFile]) with some values changed.
+ * Stored on the phone; [overrides] are Bambu Studio config keys (e.g. "nozzle_temperature" to "215").
+ */
+data class CustomFilament(
+    val id: String,
+    val name: String,
+    val machine: String,          // machine preset it was made for
+    val baseFile: String,
+    val baseName: String,
+    val type: String,
+    val color: String,
+    val overrides: Map<String, String>,
+) {
+    val ref: PresetRef get() = PresetRef(name, CUSTOM_PREFIX + id, type, color)
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("machine", machine)
+        .put("baseFile", baseFile).put("baseName", baseName).put("type", type).put("color", color)
+        .put("overrides", JSONObject(overrides as Map<*, *>))
+
+    companion object {
+        fun fromJson(o: JSONObject): CustomFilament {
+            val ov = o.optJSONObject("overrides") ?: JSONObject()
+            return CustomFilament(o.getString("id"), o.getString("name"), o.optString("machine"), o.getString("baseFile"),
+                o.optString("baseName"), o.optString("type", "PLA"), o.optString("color", "#888888"),
+                ov.keys().asSequence().associateWith { ov.getString(it) })
+        }
+    }
+}
 
 /** One printable machine variant (printer model + nozzle), e.g. "Bambu Lab A1 0.4 nozzle". */
 class MachinePreset(
@@ -89,11 +158,19 @@ data class QuickSettings(
 class ProfileRepository(private val context: Context) {
 
     val vendors: List<PrinterVendor> by lazy { loadIndex() }
-    val machines: List<MachinePreset> by lazy { vendors.flatMap { v -> v.models.flatMap { it.machines } } }
+    val systemMachines: List<MachinePreset> by lazy { vendors.flatMap { v -> v.models.flatMap { it.machines } } }
+    /** Library printers plus the user's custom ones. */
+    val machines: List<MachinePreset> get() = systemMachines + customMachinePresets
 
     fun machine(name: String?): MachinePreset? = name?.let { n -> machines.firstOrNull { it.name == n } }
     fun modelOf(m: MachinePreset): PrinterModel? =
-        vendors.firstOrNull { it.id == m.vendor }?.models?.firstOrNull { it.name == m.model }
+        if (m.vendor == CUSTOM_VENDOR) PrinterModel(CUSTOM_VENDOR, "Custom printers", m.name, "", listOf(m))
+        else vendors.firstOrNull { it.id == m.vendor }?.models?.firstOrNull { it.name == m.model }
+
+    /** The library plus a "Custom printers" group when the user has made any. */
+    fun vendorsWithCustom(): List<PrinterVendor> =
+        if (customMachinePresets.isEmpty()) vendors
+        else listOf(PrinterVendor(CUSTOM_VENDOR, "Custom printers", customMachinePresets.map { modelOf(it)!! })) + vendors
 
     private fun loadIndex(): List<PrinterVendor> {
         val root = JSONObject(readAsset("profiles/index.json"))
@@ -156,8 +233,112 @@ class ProfileRepository(private val context: Context) {
         cache.getOrPut(file) { JSONObject(readAsset("profiles/$file")) }
     }
 
-    /** A fresh, mutable copy of a preset. */
-    fun readPreset(file: String): JSONObject = JSONObject(cached(file).toString())
+    /** A fresh, mutable copy of a preset (system or custom). */
+    fun readPreset(file: String): JSONObject {
+        if (file.startsWith(CUSTOM_MACHINE_PREFIX)) {
+            val c = customMachines.firstOrNull { CUSTOM_MACHINE_PREFIX + it.id == file }
+                ?: throw IllegalStateException("Custom printer not found")
+            val base = systemMachines.firstOrNull { it.name == c.baseName }
+                ?: throw IllegalStateException("Base printer ${c.baseName} is no longer in the library")
+            val o = JSONObject(cached(base.file).toString())
+            val x0 = if (c.centerOrigin) -c.width / 2 else 0f; val y0 = if (c.centerOrigin) -c.depth / 2 else 0f
+            fun f(v: Float) = if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString()
+            o.put("printable_area", JSONArray(listOf("${f(x0)}x${f(y0)}", "${f(x0 + c.width)}x${f(y0)}",
+                "${f(x0 + c.width)}x${f(y0 + c.depth)}", "${f(x0)}x${f(y0 + c.depth)}")))
+            o.put("printable_height", f(c.height))
+            o.put("bed_exclude_area", JSONArray(listOf("0x0")))
+            o.put("gcode_flavor", c.flavor)
+            c.startGcode?.let { o.put("machine_start_gcode", it) }
+            c.endGcode?.let { o.put("machine_end_gcode", it) }
+            c.retractLength?.let { o.put("retraction_length", JSONArray(listOf(it))) }
+            c.retractSpeed?.let { o.put("retraction_speed", JSONArray(listOf(it))) }
+            o.put("name", c.name)
+            return o
+        }
+        if (!file.startsWith(CUSTOM_PREFIX)) return JSONObject(cached(file).toString())
+        val c = customFilaments.firstOrNull { CUSTOM_PREFIX + it.id == file }
+            ?: throw IllegalStateException("Custom filament not found")
+        val o = JSONObject(cached(c.baseFile).toString())
+        for ((k, v) in c.overrides) {
+            // filament settings are per-extruder arrays in Bambu Studio configs
+            if (o.opt(k) is JSONArray || !o.has(k)) o.put(k, JSONArray(listOf(v))) else o.put(k, v)
+        }
+        o.put("name", c.name)
+        return o
+    }
+
+    // ------------------------------------------------------------------ custom filaments
+
+    private val prefs = context.getSharedPreferences("pocketslice", Context.MODE_PRIVATE)
+
+    var customFilaments: List<CustomFilament> = loadCustom()
+        private set
+
+    private fun loadCustom(): List<CustomFilament> = runCatching {
+        val a = JSONArray(prefs.getString("custom_filaments", "[]"))
+        (0 until a.length()).map { CustomFilament.fromJson(a.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+
+    private fun storeCustom(list: List<CustomFilament>) {
+        customFilaments = list
+        val a = JSONArray(); list.forEach { a.put(it.toJson()) }
+        prefs.edit().putString("custom_filaments", a.toString()).apply()
+    }
+
+    fun saveCustom(c: CustomFilament) =
+        storeCustom(if (customFilaments.any { it.id == c.id }) customFilaments.map { if (it.id == c.id) c else it } else customFilaments + c)
+
+    fun deleteCustom(id: String) = storeCustom(customFilaments.filter { it.id != id })
+
+    // ------------------------------------------------------------------ custom printers
+
+    var customMachines: List<CustomMachine> = runCatching {
+        val a = JSONArray(prefs.getString("custom_machines", "[]"))
+        (0 until a.length()).map { CustomMachine.fromJson(a.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+        private set
+
+    private var customMachinePresets: List<MachinePreset> = emptyList()
+        get() { if (field.size != customMachines.size) field = buildCustomPresets(); return field }
+
+    private fun buildCustomPresets(): List<MachinePreset> = customMachines.mapNotNull { c ->
+        val base = systemMachines.firstOrNull { it.name == c.baseName } ?: return@mapNotNull null
+        MachinePreset(
+            name = c.name, file = CUSTOM_MACHINE_PREFIX + c.id, listsFile = base.listsFile,
+            vendor = CUSTOM_VENDOR, vendorName = "Custom printers", model = c.name, modelId = "",
+            nozzle = base.nozzle, bedWidth = c.width, bedDepth = c.depth,
+            bedOriginX = if (c.centerOrigin) -c.width / 2 else 0f, bedOriginY = if (c.centerOrigin) -c.depth / 2 else 0f,
+            maxHeight = c.height, defaultProcess = base.defaultProcess, defaultFilament = base.defaultFilament,
+            gcodeFlavor = c.flavor, extruders = 1,
+            loadLists = { base.processes to base.filaments },
+        )
+    }
+
+    fun saveCustomMachine(c: CustomMachine) {
+        customMachines = if (customMachines.any { it.id == c.id }) customMachines.map { if (it.id == c.id) c else it } else customMachines + c
+        val a = JSONArray(); customMachines.forEach { a.put(it.toJson()) }
+        prefs.edit().putString("custom_machines", a.toString()).apply()
+        customMachinePresets = buildCustomPresets()
+    }
+
+    fun deleteCustomMachine(id: String) {
+        customMachines = customMachines.filter { it.id != id }
+        val a = JSONArray(); customMachines.forEach { a.put(it.toJson()) }
+        prefs.edit().putString("custom_machines", a.toString()).apply()
+        customMachinePresets = buildCustomPresets()
+    }
+
+    fun customMachineOf(m: MachinePreset): CustomMachine? =
+        customMachines.firstOrNull { CUSTOM_MACHINE_PREFIX + it.id == m.file }
+
+    /** A value of a library machine preset (for pre-filling the custom printer form). */
+    fun machineValue(machineName: String, key: String): String? {
+        val m = systemMachines.firstOrNull { it.name == machineName } ?: return null
+        val o = cached(m.file)
+        if (!o.has(key)) return null
+        val v = o.get(key)
+        return if (v is JSONArray) v.optString(0) else v.toString()
+    }
 
     /**
      * Writes machine / process / filament JSON files for the native engine,
@@ -168,35 +349,37 @@ class ProfileRepository(private val context: Context) {
         outDir: File,
         machine: MachinePreset,
         process: PresetRef,
-        filament: PresetRef,
+        filaments: List<Pair<PresetRef, String?>>,
         quick: QuickSettings,
-        filamentColor: String?,
         extra: Map<String, Any> = emptyMap(),
-    ): Triple<File, File, File> {
+    ): Triple<File, File, List<File>> {
         outDir.mkdirs()
         val m = readPreset(machine.file)
         val p = readPreset(process.file)
-        val f = readPreset(filament.file)
 
-        for ((k, v) in quick.toOverrides()) p.put(k, v)
         for ((k, v) in extra) p.put(k, v)
-        filamentColor?.let { f.put("filament_colour", JSONArray(listOf(it))) }
+        for ((k, v) in quick.toOverrides()) p.put(k, v)   // the user's own choices win over project settings
 
         // Bambu Studio records which presets were used; the printer shows these.
         p.put("print_settings_id", process.name)
-        f.put("filament_settings_id", JSONArray(listOf(filament.name)))
         m.put("printer_settings_id", machine.name)
-        for (o in listOf(m, p, f)) o.put("from", "system")
+        for (o in listOf(m, p)) o.put("from", "system")
 
         val mf = File(outDir, "machine.json").apply { writeText(m.toString()) }
         val pf = File(outDir, "process.json").apply { writeText(p.toString()) }
-        val ff = File(outDir, "filament.json").apply { writeText(f.toString()) }
-        return Triple(mf, pf, ff)
+        val ffs = filaments.mapIndexed { i, (ref, color) ->
+            val f = readPreset(ref.file)
+            color?.let { f.put("filament_colour", JSONArray(listOf(it))) }
+            f.put("filament_settings_id", JSONArray(listOf(ref.name)))
+            f.put("from", "system")
+            File(outDir, "filament_$i.json").apply { writeText(f.toString()) }
+        }
+        return Triple(mf, pf, ffs)
     }
 
     /** Current value of a key in a preset (for showing defaults in the quick panel). */
     fun valueOf(ref: PresetRef, key: String): String? {
-        val o = cached(ref.file)
+        val o = if (ref.isCustom) runCatching { readPreset(ref.file) }.getOrNull() ?: return null else cached(ref.file)
         if (!o.has(key)) return null
         val v = o.get(key)
         return if (v is JSONArray) v.optString(0) else v.toString()

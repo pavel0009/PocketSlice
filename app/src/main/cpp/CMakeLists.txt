@@ -9,6 +9,8 @@ set(BAMBU_SOURCE_DIR "" CACHE PATH "Bambu Studio source checkout")
 set(POCKETSLICE_DEPS_PREFIX "" CACHE PATH "Prefix with Android-built Boost/TBB/CGAL/... (native/build-deps-android.sh)")
 
 add_library(pocketslice SHARED slicer_jni.cpp)
+# Android 15+ devices can use 16 KB memory pages, and Google Play requires 16 KB-aligned native libraries.
+target_link_options(pocketslice PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 target_link_libraries(pocketslice PRIVATE log android)
 
 if (BAMBU_SOURCE_DIR AND EXISTS "${BAMBU_SOURCE_DIR}/src/libslic3r/Print.hpp"

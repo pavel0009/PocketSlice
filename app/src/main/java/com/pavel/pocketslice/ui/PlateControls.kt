@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,13 +61,13 @@ import com.pavel.pocketslice.ui.theme.BambuColors
  * "Sync" button. Slots come from the printer's AMS lite; slot 1 is the default.
  */
 @Composable
-fun FilamentPlateBar(state: UiState, vm: AppViewModel, modifier: Modifier = Modifier) {
+fun FilamentPlateBar(state: UiState, vm: AppViewModel, modifier: Modifier = Modifier, showPlate: Boolean = true) {
     val opts = state.printOptions
     val ams = state.status.ams
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Filament", fontSize = 12.sp, color = BambuColors.TextDim, modifier = Modifier.weight(1f))
-            TextButton(onClick = vm::syncFromPrinter, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+            TextButton(onClick = { vm.withPro("Sync filament colours and types from the AMS") { vm.syncFromPrinter() } }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
                 Icon(Icons.Default.Sync, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Sync", fontSize = 12.sp)
@@ -88,7 +90,7 @@ fun FilamentPlateBar(state: UiState, vm: AppViewModel, modifier: Modifier = Modi
             SlotChip("Ext", ext?.color?.take(6)?.takeIf { it.length == 6 }?.let { "#$it" } ?: "#3A3C40",
                 ext?.type.orEmpty(), selected = opts.amsSlot == null) { vm.selectAmsSlot(null) }
         }
-        PlatePicker(opts.bedType, vm::setBedType)
+        if (showPlate) PlatePicker(opts.bedType, vm::setBedType)
     }
 }
 
@@ -192,18 +194,21 @@ fun TransformPanel(
                         }
                     }
                 }
-                TextButton(onClick = { vm.setSelectedRotationZ(0f) }) {
-                    Text("Reset Z (now %.0f°)".format(obj.rotZ), fontSize = 12.sp)
+                Row {
+                    TextButton(onClick = { vm.setSelectedRotationZ(0f) }) {
+                        Text("Reset Z (now %.0f°)".format(obj.rotZ), fontSize = 12.sp)
+                    }
+                    if (obj.reoriented) TextButton(onClick = vm::resetOrientation) {
+                        Text("Reset to original orientation", fontSize = 12.sp, color = BambuColors.Warning)
+                    }
                 }
             }
             1 -> {
-                var xs by remember(obj.id, obj.x) { mutableStateOf("%.1f".format(obj.x)) }
-                var ys by remember(obj.id, obj.y) { mutableStateOf("%.1f".format(obj.y)) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("X", fontSize = 13.sp)
-                    SmallField(xs, { xs = it; it.toFloatOrNull()?.let { v -> vm.setSelectedPosition(v, null) } }, "mm", width = 110)
+                    key(obj.id) { NumberField(obj.x, { v -> vm.setSelectedPosition(v, null) }, "mm", width = 110, decimals = 1) }
                     Text("Y", fontSize = 13.sp)
-                    SmallField(ys, { ys = it; it.toFloatOrNull()?.let { v -> vm.setSelectedPosition(null, v) } }, "mm", width = 110)
+                    key(obj.id) { NumberField(obj.y, { v -> vm.setSelectedPosition(null, v) }, "mm", width = 110, decimals = 1) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = vm::centerSelected) {
@@ -228,9 +233,8 @@ fun TransformPanel(
                 }
             }
             else -> {
-                var pct by remember(obj.id, obj.scale) { mutableStateOf("%.0f".format(obj.scale * 100)) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallField(pct, { pct = it; it.toFloatOrNull()?.let { p -> if (p > 0) vm.scaleSelected(p / 100f) } }, "%", width = 100)
+                    key(obj.id) { NumberField(obj.scale * 100f, { p -> vm.scaleSelected(p / 100f) }, "%", width = 110, valid = { it > 0f }) }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(50, 75, 100, 150, 200).forEach { p ->
                             OutlinedButton(onClick = { vm.scaleSelected(p / 100f) },
@@ -276,6 +280,14 @@ fun TransformPanel(
 @Composable
 fun AdvancedProcessSettings(q: QuickSettings, vm: AppViewModel) {
     fun d(key: String) = vm.presetValue(key).orEmpty()
+    val isPro = vm.ui.collectAsState().value.pro.isPro
+    if (!isPro) {
+        Spacer(Modifier.height(6.dp))
+        ProLockedRow("Advanced settings: print sequence, supports, seam, ironing, brim, vase mode") {
+            vm.showUpgrade("Advanced process settings")
+        }
+        return
+    }
 
     Spacer(Modifier.height(6.dp))
     Text("Print sequence", fontSize = 12.sp, color = BambuColors.TextDim)
@@ -333,9 +345,8 @@ fun ArrangePanel(state: UiState, vm: AppViewModel, onClose: () -> Unit, modifier
         SettingSwitch("Allow rotation (fit more, tighter)", o.allowRotation) {
             vm.setArrangeOptions(o.copy(allowRotation = it))
         }
-        var sp by remember(o.spacing) { mutableStateOf("%.0f".format(o.spacing)) }
         SettingRow("Spacing between objects") {
-            SmallField(sp, { sp = it; it.toFloatOrNull()?.let { v -> if (v in 0f..50f) vm.setArrangeOptions(o.copy(spacing = v)) } }, "mm")
+            NumberField(o.spacing, { v -> vm.setArrangeOptions(o.copy(spacing = v)) }, "mm", decimals = 1, valid = { it in 0f..50f })
         }
         Text(
             if (o.allowRotation) "Each object is turned to its smallest footprint, then packed and centred on the plate."
@@ -344,5 +355,41 @@ fun ArrangePanel(state: UiState, vm: AppViewModel, onClose: () -> Unit, modifier
         )
         androidx.compose.material3.Button(onClick = vm::arrange, enabled = state.objects.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()) { Text("Arrange plate") }
+    }
+}
+
+/** Support painting: pick add / block / erase and the brush size, then paint on the model with one finger. */
+@Composable
+fun SupportPaintPanel(state: UiState, vm: AppViewModel, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().padding(8.dp).background(BambuColors.Panel, RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Paint supports", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Close") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(com.pavel.pocketslice.PaintTool.ENFORCE to Color(0xFF33D9F2), com.pavel.pocketslice.PaintTool.BLOCK to Color(0xFFF24D4D),
+                com.pavel.pocketslice.PaintTool.ERASE to BambuColors.TextDim).forEach { (t, c) ->
+                FilterChip(selected = state.paintTool == t, onClick = { vm.setPaintTool(t) },
+                    leadingIcon = { Box(Modifier.size(10.dp).background(c, CircleShape)) },
+                    label = { Text(t.label, fontSize = 12.sp) })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Brush", fontSize = 12.sp, color = BambuColors.TextDim)
+            androidx.compose.material3.Slider(value = state.brushMm, onValueChange = vm::setBrush, valueRange = 1f..20f,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+            Text("%.0f mm".format(state.brushMm), fontSize = 12.sp, color = Color.White)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Paint on the model with one finger. Two fingers move the view. Blue areas always get support; " +
+                "red areas never do.", fontSize = 11.sp, color = BambuColors.TextDim, modifier = Modifier.weight(1f))
+            TextButton(onClick = vm::clearPaint) { Text("Clear", fontSize = 12.sp) }
+        }
+        if (state.objects.any { it.hasPaint } && state.quick.supports != true)
+            Text("Painted support is used even when Supports are off (only where you painted).",
+                fontSize = 11.sp, color = BambuColors.Warning)
     }
 }

@@ -19,8 +19,8 @@ enum class Feature(val label: String, val color: Int) {
     BRIDGE("Bridge", 0xFF4D80BA.toInt()),
     GAP_FILL("Gap infill", 0xFFFFFFFF.toInt()),
     SKIRT_BRIM("Skirt / brim", 0xFF00876E.toInt()),
-    SUPPORT("Support", 0xFF00FF00.toInt()),
-    SUPPORT_INTERFACE("Support interface", 0xFF00B064.toInt()),
+    SUPPORT("Support", 0xFF3E8E5A.toInt()),            // muted so the model stays readable behind it
+    SUPPORT_INTERFACE("Support interface", 0xFF2C6E8A.toInt()),
     PRIME_TOWER("Prime tower", 0xFFB3D9B3.toInt()),
     OTHER("Other", 0xFF999999.toInt()),
     TRAVEL("Travel", 0xFF38485A.toInt());
@@ -58,7 +58,15 @@ class GcodeToolpaths(
     val layerStart: IntArray,
     val layerZ: FloatArray,
     val stats: SliceStats,
+    /** Filament (0-based, from T<n>) that printed segment i. */
+    val tool: ByteArray = ByteArray(feature.size),
 ) {
+    /** Number of different filaments that extrude something. */
+    val toolCount: Int by lazy {
+        val used = BooleanArray(16)
+        for (i in tool.indices) if (feature[i].toInt() != Feature.TRAVEL.ordinal) used[tool[i].toInt().coerceIn(0, 15)] = true
+        used.count { it }
+    }
     val layerCount get() = layerZ.size
     val segmentCount get() = feature.size
 }
@@ -75,6 +83,8 @@ object GcodeParser {
     fun parse(file: File, includeTravel: Boolean = false): GcodeToolpaths {
         var seg = FloatArray(1 shl 18)
         var feat = ByteArray(1 shl 15)
+        var tools = ByteArray(1 shl 15)
+        var tool: Byte = 0
         var n = 0
         val layerStart = ArrayList<Int>()
         val layerZ = ArrayList<Float>()
@@ -90,6 +100,7 @@ object GcodeParser {
         fun ensure() {
             if ((n + 1) * 6 > seg.size) seg = seg.copyOf(seg.size * 2)
             if (n + 1 > feat.size) feat = feat.copyOf(feat.size * 2)
+            if (n + 1 > tools.size) tools = tools.copyOf(tools.size * 2)
         }
 
         fun startLayer(atZ: Float) {
@@ -107,6 +118,7 @@ object GcodeParser {
             seg[o] = x1; seg[o + 1] = y1; seg[o + 2] = z1
             seg[o + 3] = x2; seg[o + 4] = y2; seg[o + 5] = z2
             feat[n] = f.ordinal.toByte()
+            tools[n] = tool
             n++
         }
 
@@ -136,6 +148,11 @@ object GcodeParser {
                 if (code.isEmpty()) continue
                 val parts = code.split(' ', '\t').filter { it.isNotEmpty() }
                 val cmd = parts[0].uppercase()
+                // tool change: T0..T15 (T255 / T1000 etc. are firmware specials, not filaments)
+                if (cmd.length in 2..3 && cmd[0] == 'T') {
+                    cmd.substring(1).toIntOrNull()?.let { if (it in 0..15) tool = it.toByte() }
+                    continue
+                }
                 when (cmd) {
                     "G90" -> absXYZ = true
                     "G91" -> absXYZ = false
@@ -199,6 +216,7 @@ object GcodeParser {
         return GcodeToolpaths(
             seg = seg.copyOf(n * 6),
             feature = feat.copyOf(n),
+            tool = tools.copyOf(n),
             layerStart = layerStart.toIntArray(),
             layerZ = layerZ.toFloatArray(),
             stats = SliceStats(printTime, grams, meters, layerZ.size),

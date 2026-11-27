@@ -20,7 +20,8 @@ cmake -S "$HERE/app/src/main/cpp" -B "$BUILD" -G Ninja \
     -DPOCKETSLICE_DEPS_PREFIX="$DEPS" \
     -DCMAKE_FIND_ROOT_PATH="$DEPS" \
     -DCMAKE_PREFIX_PATH="$DEPS" \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
 
 # -k 0: keep going past failures so one run shows every broken file
 cmake --build "$BUILD" --target pocketslice -j "$JOBS" -- -k 0
@@ -34,3 +35,6 @@ cp "$TC/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUTLIBS/"
 echo
 echo "Engine built and installed into the app:"
 ls -lh "$OUTLIBS"
+echo
+echo "16 KB page alignment check (the last column of every LOAD line must be 0x4000):"
+"$TC/bin/llvm-readelf" -lW "$OUTLIBS/libpocketslice.so" | grep LOAD

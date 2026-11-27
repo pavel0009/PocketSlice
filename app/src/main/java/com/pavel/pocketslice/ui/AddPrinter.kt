@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +83,8 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
     var password by remember { mutableStateOf(editing?.password ?: "") }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    // custom printer editor: null = closed, Pair(open, existing)
+    var customEdit by remember { mutableStateOf<Pair<Boolean, com.pavel.pocketslice.profiles.CustomMachine?>?>(null) }
 
     fun build(): SavedPrinter? {
         val m = model ?: return null
@@ -95,7 +99,7 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(BambuColors.Background).safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().background(BambuColors.Background).safeDrawingPadding().navigationBarsPadding()) {
             // ---- header
             Row(Modifier.fillMaxWidth().background(BambuColors.Panel).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { if (step == 0 || (editing != null && step == 3)) onClose() else step-- }) {
@@ -115,6 +119,21 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                     OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search printers") },
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         modifier = Modifier.fillMaxWidth().padding(8.dp))
+                    // a printer that isn't in the library
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+                            .background(BambuColors.GreenDark.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            .border(1.dp, BambuColors.Green.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .clickable { customEdit = true to null }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("+ Custom printer", fontSize = 15.sp, color = BambuColors.Green, fontWeight = FontWeight.SemiBold)
+                            Text("Not in the list? Set up any printer: bed size, firmware and G-code.", fontSize = 11.sp, color = BambuColors.TextDim)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = BambuColors.Green)
+                    }
+                    Spacer(Modifier.height(6.dp))
                     if (query.isBlank()) {
                         ListOf(state.vendors, { it.name }, { "${it.models.size} models" },
                             image = { v -> v.models.firstOrNull { it.cover.isNotEmpty() }?.cover }) { vendor = it; step = 1 }
@@ -136,7 +155,8 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                 }
                 // ---- 3. nozzle + connection
                 2 -> model?.let { m ->
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Panel(m.name) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { PrinterImage(m.cover, 160.dp) }
@@ -149,6 +169,12 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                                 }
                             }
                             val mp = m.machines.firstOrNull { it.name == machineName }
+                            if (m.vendor == com.pavel.pocketslice.profiles.CUSTOM_VENDOR && mp != null) {
+                                TextButton(onClick = { customEdit = true to vm.customMachineOf(mp) },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                                    Text("Edit printer settings (bed, firmware, G-code)", fontSize = 12.sp)
+                                }
+                            }
                             if (mp != null) Text("Bed ${mp.bedWidth.toInt()} × ${mp.bedDepth.toInt()} × ${mp.maxHeight.toInt()} mm · " +
                                 "${mp.gcodeFlavor} G-code", fontSize = 11.sp, color = BambuColors.TextDim)
                         }
@@ -173,7 +199,8 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
                     if (conn == ConnType.BAMBU_LAN) {
                         DisposableEffect(Unit) { vm.startDiscovery(); onDispose { vm.stopDiscovery() } }
                     }
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Panel(g.title) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
@@ -256,6 +283,16 @@ fun AddPrinterDialog(state: UiState, vm: AppViewModel, editing: SavedPrinter?, o
             }
         }
     }
+    customEdit?.let { (_, existingCustom) ->
+        CustomPrinterEditor(vm, existingCustom, onClose = { customEdit = null }) { pm ->
+            customEdit = null
+            model = pm
+            machineName = pm.machines.first().name
+            conn = SetupGuides.connectionsFor(pm.vendor, pm.name, flavor(pm)).first()
+            if (name.isBlank()) name = pm.name
+            step = 2
+        }
+    }
 }
 
 private fun flavor(m: PrinterModel) = m.machines.firstOrNull()?.gcodeFlavor ?: "marlin"
@@ -273,7 +310,11 @@ private fun Field(value: String, onChange: (String) -> Unit, label: String,
 @Composable
 private fun <T> ListOf(items: List<T>, title: (T) -> String, subtitle: (T) -> String,
                         image: ((T) -> String?)? = null, onPick: (T) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 120.dp),
+    ) {
         items(items) { item ->
             Row(
                 Modifier.fillMaxWidth().background(BambuColors.Panel, RoundedCornerShape(8.dp))

@@ -20,16 +20,22 @@ Every printer profile that ships with Bambu Studio is included, with its own pre
 | Brand | Models | How PocketSlice sends prints |
 |---|---|---|
 | **Bambu Lab** | A1, A1 mini, A2L, P1P, P1S, P2S, P3C, X1, X1 Carbon, X1E, X2D, H2C, H2D, H2D Pro, H2S, H3C | LAN with access code (FTPS + MQTT) |
-| **Creality** | K1, K1C, K1 Max, Ender-3 V3 / V3 KE / V3 Plus | Klipper / Moonraker (needs root + Moonraker) |
+| **Creality** | K2, K2 Plus, K2 Pro, K2 SE, K1, K1C, K1 SE, K1 Max, Hi, Ender-3 V3 / V3 KE / V3 Plus | Klipper / Moonraker (needs root + Moonraker) |
 | | Ender-3 V2 / S1 / S1 Pro, Ender-5 / 5 Plus / 5 S1 / 5S, Ender-6, CR-10 Max / V2, CR-6 SE / Max | OctoPrint or SD card |
 | **Voron** | 0.1, 2.4 (250/300/350), Trident (250/300/350) | Klipper / Moonraker |
 | **Qidi** | X-Plus 3, X-Max 3, X-Smart 3, Q1 Pro, X-Plus 4 | Klipper / Moonraker |
 | | X-Plus, X-Max, X-CF Pro | OctoPrint or SD card |
 | **Elegoo** | Neptune 4 / 4 Pro / 4 Plus / 4 Max | Klipper / Moonraker |
+| | Centauri Carbon, Centauri Carbon 2, Centauri, OrangeStorm Giga | USB stick (Elegoo's SDCP network protocol isn't supported yet) |
+| **Sovol** | SV07, SV08, SV08 MAX, Zero, SV06 ACE | Klipper / Moonraker |
+| | SV01, SV02, SV05, SV06, SV06 Plus | OctoPrint or SD card |
 | | Neptune, Neptune 2 / 2D / 2S, Neptune 3 / 3 Pro / 3 Plus / 3 Max, Neptune X | OctoPrint or SD card |
-| **Prusa** | MINI, MK3S | PrusaLink, OctoPrint or USB/SD |
+| **Prusa** | MK4, MK4S, CORE One, CORE One L, XL, MK3.5, MINI, MK3S | PrusaLink, OctoPrint or USB/SD |
 | **Vivedino** | Troodon 2.0 (Klipper / RRF) | Klipper / Moonraker; RRF via SD card |
-| **Anycubic** | Kobra 2 / Plus / Max, Vyper, Chiron, i3 Mega S, 4Max Pro / Pro 2 | OctoPrint or SD card |
+| **Anycubic** | Kobra 3 / 3 Max, Kobra S1 / S1 Max, Kobra X, Kobra 2 series | USB/SD, or Klipper / Moonraker with the community Rinkhals firmware |
+| | Kobra, Vyper, Chiron, i3 Mega S, 4Max Pro / Pro 2 | OctoPrint or SD card |
+| **DIY / Generic** | Generic Klipper, Marlin, RRF, Repetier, belt and tool-changer printers | Klipper / Moonraker, OctoPrint, PrusaLink or SD |
+| **Anything else** | "+ Custom printer" in Add printer: start from a similar printer, set bed size, firmware and G-code | any of the above |
 | **Geeetech** | A10, A20, A30 series, Mizar series, Thunder, M1 | OctoPrint or SD card |
 | **Anker** | M5, M5C | SD card / USB (no open LAN API) |
 | **Tronxy, Voxelab** | X5SA 400, Aquila X2 | OctoPrint or SD card |
@@ -76,10 +82,12 @@ bash ./native/build-engine.sh                                    # patches + bui
 
 ### Updating printer profiles
 
-`app/src/main/assets/profiles` holds every system printer profile from Bambu Studio: Bambu Lab, Creality, Prusa, Voron, Elegoo, Qidi, Anycubic, Anker, Geeetech and more. They are flattened so each preset is self-contained. To refresh them from a newer Bambu Studio:
+`app/src/main/assets/profiles` holds every system printer profile from Bambu Studio, plus printers Bambu Studio doesn't have taken from **OrcaSlicer** (Prusa MK4/CORE One/XL, Creality K2, Elegoo Centauri Carbon, Sovol, Anycubic Kobra 3/S1 and generic DIY printers). They are flattened so each preset is self-contained. To refresh them:
 
 ```bash
-python3 tools/flatten_profiles.py ../BambuStudio/resources/profiles app/src/main/assets/profiles
+git clone --depth 1 https://github.com/SoftFever/OrcaSlicer.git ../OrcaSlicer   # profiles only are needed
+python3 tools/flatten_profiles.py ../BambuStudio/resources/profiles app/src/main/assets/profiles \
+    --orca ../OrcaSlicer/resources/profiles Prusa,Creality,Elegoo,Sovol,Anycubic,Custom
 ```
 
 ## Project layout
@@ -101,4 +109,4 @@ tools/                   profile flattener
 
 ## Licence
 
-PocketSlice is free software under the **GNU Affero General Public License v3.0** (see `LICENSE`). It links Bambu Studio's libslic3r and ships its printer profiles, which are AGPL-3.0 (derived from PrusaSlicer and Slic3r). Anyone who distributes this app, paid or free, must also offer the complete corresponding source.
+PocketSlice is free software under the **GNU Affero General Public License v3.0** (see `LICENSE`). It links Bambu Studio's libslic3r and ships printer profiles from Bambu Studio and OrcaSlicer, all AGPL-3.0 (derived from PrusaSlicer and Slic3r). Anyone who distributes this app, paid or free, must also offer the complete corresponding source.

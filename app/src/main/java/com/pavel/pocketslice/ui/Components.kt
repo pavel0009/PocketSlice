@@ -146,6 +146,40 @@ fun SmallField(value: String, onChange: (String) -> Unit, suffix: String = "", w
     )
 }
 
+/**
+ * Number input that keeps what you type (e.g. "104." on the way to "104.14") instead of being
+ * reformatted after every key, accepts both "." and "," and shows the decimal keyboard.
+ * [value] changes from outside (slider, buttons) update the text.
+ */
+@Composable
+fun NumberField(value: Float, onValue: (Float) -> Unit, suffix: String = "", width: Int = 96, decimals: Int = 2,
+                valid: (Float) -> Boolean = { true }) {
+    fun fmt(v: Float): String {
+        val s = String.format(java.util.Locale.US, "%.${decimals}f", v)
+        return if (s.contains('.')) s.trimEnd('0').trimEnd('.') else s
+    }
+    var text by remember { mutableStateOf(fmt(value)) }
+    // follow outside changes (slider, preset buttons), but keep the text while it already means this value
+    androidx.compose.runtime.LaunchedEffect(value) {
+        val p = text.replace(',', '.').toFloatOrNull()
+        if (p == null || kotlin.math.abs(p - value) > 0.0001f * maxOf(1f, kotlin.math.abs(value))) text = fmt(value)
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { t ->
+            val clean = t.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }
+            text = clean
+            clean.replace(',', '.').toFloatOrNull()?.let { if (valid(it)) onValue(it) }
+        },
+        singleLine = true,
+        suffix = { if (suffix.isNotEmpty()) Text(suffix, fontSize = 12.sp) },
+        textStyle = MaterialTheme.typography.bodySmall,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+        modifier = Modifier.width(width.dp),
+    )
+}
+
 @Composable
 fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     SettingRow(label) {

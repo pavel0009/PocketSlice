@@ -109,10 +109,13 @@ class BambuMqtt(
 
     /**
      * Starts printing a .gcode.3mf that was uploaded to the printer's storage root.
-     * @param amsSlot null = external spool, 0..3 = AMS lite slot
+     * @param amsMapping one entry per filament in the file: null = external spool, 0..15 = AMS slot
      */
     fun startPrint(remoteName: String, jobName: String, bedLeveling: Boolean, flowCalibration: Boolean,
-                   timelapse: Boolean, amsSlot: Int?, bedType: String = "auto") {
+                   timelapse: Boolean, amsMapping: List<Int?>, bedType: String = "auto") {
+        val useAms = amsMapping.any { it != null }
+        // 254 = the external spool holder when other filaments come from the AMS
+        val mapping = if (!useAms) listOf(0) else amsMapping.map { it ?: 254 }
         val p = JSONObject()
             .put("sequence_id", nextSeq())
             .put("command", "project_file")
@@ -127,8 +130,8 @@ class BambuMqtt(
             .put("flow_cali", flowCalibration)
             .put("vibration_cali", false)
             .put("layer_inspect", false)
-            .put("use_ams", amsSlot != null)
-            .put("ams_mapping", JSONArray(listOf(amsSlot ?: 0)))
+            .put("use_ams", useAms)
+            .put("ams_mapping", JSONArray(mapping))
         publish(JSONObject().put("print", p))
     }
 
@@ -138,11 +141,11 @@ class BambuMqtt(
      *         otherwise the refusal reason.
      */
     suspend fun startPrintAwait(remoteName: String, jobName: String, bedLeveling: Boolean, flowCalibration: Boolean,
-                                timelapse: Boolean, amsSlot: Int?, bedType: String, timeoutMs: Long = 10_000): String? {
+                                timelapse: Boolean, amsMapping: List<Int?>, bedType: String, timeoutMs: Long = 10_000): String? {
         if (!isConnected) return "not connected to the printer"
         val d = CompletableDeferred<String?>()
         pendingStart = d
-        startPrint(remoteName, jobName, bedLeveling, flowCalibration, timelapse, amsSlot, bedType)
+        startPrint(remoteName, jobName, bedLeveling, flowCalibration, timelapse, amsMapping, bedType)
         val r = withTimeoutOrNull(timeoutMs) { d.await() }
         pendingStart = null
         if (r != null) return r.ifEmpty { null }

@@ -142,6 +142,55 @@ class Mesh(val triangles: FloatArray) {
     }
 
     /** Writes a binary STL (what the native slicer reads). */
+    /**
+     * Splits the mesh into its separate bodies (triangles connected by shared vertices), e.g. the
+     * top and bottom of a case exported as one assembly. A body whose bounding box lies completely
+     * inside another one (an inner shell / cavity) stays with the outer body.
+     */
+    fun splitBodies(): List<Mesh> {
+        val n = triangles.size / 9
+        if (n == 0) return listOf(this)
+        // weld vertices by position (0.1 µm grid) and union triangles that share one
+        val parent = IntArray(n) { it }
+        fun find(a: Int): Int { var x = a; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
+        val firstTri = HashMap<Long, Int>(n * 2)
+        val q = 1e4f
+        for (t in 0 until n) for (v in 0 until 3) {
+            val o = t * 9 + v * 3
+            val key = (Math.round(triangles[o] * q).toLong() * 73856093L) xor
+                (Math.round(triangles[o + 1] * q).toLong() * 19349663L) xor
+                (Math.round(triangles[o + 2] * q).toLong() * 83492791L)
+            val other = firstTri.putIfAbsent(key, t)
+            if (other != null) { val a = find(t); val b = find(other); if (a != b) parent[a] = b }
+        }
+        val groups = HashMap<Int, ArrayList<Int>>()
+        for (t in 0 until n) groups.getOrPut(find(t)) { ArrayList() }.add(t)
+        if (groups.size == 1) return listOf(this)
+
+        class Body(val tris: ArrayList<Int>) {
+            val min = FloatArray(3) { Float.MAX_VALUE }; val max = FloatArray(3) { -Float.MAX_VALUE }
+            init {
+                for (t in tris) for (k in 0 until 9) {
+                    val a = k % 3; val v = triangles[t * 9 + k]
+                    if (v < min[a]) min[a] = v; if (v > max[a]) max[a] = v
+                }
+            }
+            fun inside(o: Body) = (0 until 3).all { min[it] >= o.min[it] - 1e-3f && max[it] <= o.max[it] + 1e-3f }
+            val volume get() = (max[0] - min[0]) * (max[1] - min[1]) * (max[2] - min[2])
+        }
+        val bodies = groups.values.map { Body(it) }.sortedByDescending { it.volume }
+        val outer = ArrayList<Body>()
+        for (b in bodies) {
+            val host = outer.firstOrNull { b !== it && b.inside(it) }
+            if (host != null) host.tris.addAll(b.tris) else outer.add(b)
+        }
+        return outer.filter { it.tris.size >= 4 }.map { b ->
+            val out = FloatArray(b.tris.size * 9)
+            b.tris.forEachIndexed { i, t -> System.arraycopy(triangles, t * 9, out, i * 9, 9) }
+            Mesh(out)
+        }
+    }
+
     fun writeBinaryStl(file: File) {
         BufferedOutputStream(FileOutputStream(file)).use { os ->
             os.write(ByteArray(80))
@@ -160,6 +209,30 @@ class Mesh(val triangles: FloatArray) {
     }
 
     companion object {
+        /**
+         * Area (mm², at [scale]) of faces that point steeply down and are not on the bed:
+         * the undersides of parts that start in mid air and steep overhangs - what needs support.
+         * [maxNz] -0.8 ≈ within 37° of horizontal. Faces lower than [minHeight] mm count as on the bed.
+         */
+        fun overhangArea(m: Mesh, scale: Float, maxNz: Float = -0.8f, minHeight: Float = 0.6f): Float {
+            val t = m.triangles
+            val z0 = m.min[2]
+            var area = 0f
+            var i = 0
+            while (i + 8 < t.size) {
+                val ux = t[i + 3] - t[i]; val uy = t[i + 4] - t[i + 1]; val uz = t[i + 5] - t[i + 2]
+                val vx = t[i + 6] - t[i]; val vy = t[i + 7] - t[i + 1]; val vz = t[i + 8] - t[i + 2]
+                val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
+                val l = kotlin.math.sqrt(nx * nx + ny * ny + nz * nz)
+                if (l > 0f && nz / l < maxNz) {
+                    val low = minOf(t[i + 2], t[i + 5], t[i + 8])
+                    if ((low - z0) * scale > minHeight) area += l / 2f * scale * scale
+                }
+                i += 9
+            }
+            return area
+        }
+
         fun faceNormal(t: FloatArray, i: Int): FloatArray {
             val ux = t[i + 3] - t[i]; val uy = t[i + 4] - t[i + 1]; val uz = t[i + 5] - t[i + 2]
             val vx = t[i + 6] - t[i]; val vy = t[i + 7] - t[i + 1]; val vz = t[i + 8] - t[i + 2]
@@ -186,7 +259,31 @@ data class PlateObject(
     val y: Float,
     val rotZ: Float = 0f,
     val scale: Float = 1f,
+    /** Support painting, one byte per triangle: 0 none, 1 enforce, 2 block. Null = nothing painted. */
+    val paint: ByteArray? = null,
+    /** Which of the plate's filaments prints this object (0 = the first). */
+    val filament: Int = 0,
+    /** The mesh as it was opened, before any X/Y tilt or lay flat - for "Reset orientation". */
+    val original: Mesh? = null,
 ) {
+    /** True when the model was tipped over (X/Y rotation or lay flat) since it was opened. */
+    val reoriented: Boolean get() = original != null && original !== mesh
+    val hasPaint: Boolean get() = paint?.any { it != 0.toByte() } == true
+
+    /** Painted triangles as (centroid x, y, z, state), in mesh coordinates, for the slicing engine. */
+    fun paintedCentroids(): List<Pair<FloatArray, Byte>> {
+        val p = paint ?: return emptyList()
+        val t = mesh.triangles
+        val out = ArrayList<Pair<FloatArray, Byte>>()
+        for (i in p.indices) {
+            if (p[i] == 0.toByte() || i * 9 + 8 >= t.size) continue
+            val o = i * 9
+            out += floatArrayOf((t[o] + t[o + 3] + t[o + 6]) / 3f, (t[o + 1] + t[o + 4] + t[o + 7]) / 3f,
+                (t[o + 2] + t[o + 5] + t[o + 8]) / 3f) to p[i]
+        }
+        return out
+    }
+
     /** Column-major 4x4 transform: T(x, y, z) · Rz · S, with z putting the object on the bed. */
     fun transform(): FloatArray {
         val r = Math.toRadians(rotZ.toDouble())

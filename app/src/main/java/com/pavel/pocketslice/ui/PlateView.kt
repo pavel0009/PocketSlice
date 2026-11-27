@@ -28,6 +28,10 @@ fun PlateView(
     selectedId: Long?,
     selectedIds: Set<Long> = emptySet(),
     objectColor: Int,
+    filamentColors: List<Int> = emptyList(),
+    pathColors: List<Int> = emptyList(),
+    colorByFilament: Boolean = false,
+    primeTower: FloatArray? = null,
     toolpaths: GcodeToolpaths?,
     minLayer: Int,
     maxLayer: Int,
@@ -44,6 +48,10 @@ fun PlateView(
     onLayFlat: (Long, FloatArray) -> Unit = { _, _ -> },
     onDragStart: () -> Unit = {},
     onGrab: (Long) -> Unit = {},
+    moveLimit: Int = -1,
+    paintMode: Boolean = false,
+    brushMm: Float = 4f,
+    onPaint: (Long, IntArray) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val select by rememberUpdatedState(onSelect)
@@ -54,9 +62,10 @@ fun PlateView(
     val lay by rememberUpdatedState(onLayFlat)
     val dragStart by rememberUpdatedState(onDragStart)
     val grab by rememberUpdatedState(onGrab)
+    val paint by rememberUpdatedState(onPaint)
     val view = remember(renderer) {
         PlateSurfaceView(context, renderer, { select(it) }, { id, x, y -> move(id, x, y) },
-            { a, d -> rotating(a, d) }, { a, d -> commit(a, d) }, { label(it) }, { id, n -> lay(id, n) }, { dragStart() }, { grab(it) })
+            { a, d -> rotating(a, d) }, { a, d -> commit(a, d) }, { label(it) }, { id, n -> lay(id, n) }, { dragStart() }, { grab(it) }, { id, t -> paint(id, t) })
     }
 
     DisposableEffect(view) {
@@ -71,11 +80,22 @@ fun PlateView(
         r.setObjects(objects)
         r.selectedId = selectedId
         r.selectedIds = selectedIds
+        r.moveLimit = moveLimit
+        r.paintMode = paintMode
+        r.brushMm = brushMm
         r.gizmoEnabled = gizmo
         r.gizmoMode = gizmoMode
         r.layFlatMode = layFlat
         r.objectColor = floatArrayOf(
             ((objectColor shr 16) and 0xff) / 255f, ((objectColor shr 8) and 0xff) / 255f, (objectColor and 0xff) / 255f, 1f)
+        r.filamentColors = filamentColors.map { c ->
+            floatArrayOf(((c shr 16) and 0xff) / 255f, ((c shr 8) and 0xff) / 255f, (c and 0xff) / 255f, 1f)
+        }
+        r.pathFilamentColors = pathColors.map { c ->
+            floatArrayOf(((c shr 16) and 0xff) / 255f, ((c shr 8) and 0xff) / 255f, (c and 0xff) / 255f, 1f)
+        }
+        r.colorByFilament = colorByFilament
+        r.primeTower = primeTower
         r.setToolpaths(toolpaths)
         r.minLayer = minLayer
         r.maxLayer = maxLayer

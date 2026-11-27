@@ -152,9 +152,12 @@ fun DeviceScreen(state: UiState, vm: AppViewModel, onPickFile: () -> Unit) {
 
         val uri = androidx.compose.ui.platform.LocalUriHandler.current
         Panel("About") {
-            Text("PocketSlice \u2014 free software under the GNU AGPL v3.0. Slicing engine: Bambu Studio libslic3r (AGPL-3.0). " +
+            Text("PocketSlice \u2014 free software under the GNU AGPL v3.0. Slicing engine: Bambu Studio libslic3r. " +
+                "Printer profiles: Bambu Studio and OrcaSlicer (all AGPL-3.0). " +
                 "Not affiliated with Bambu Lab.", fontSize = 11.sp, color = BambuColors.TextDim)
             TextButton(onClick = { uri.openUri(SOURCE_URL) }) { Text("Source code: github.com/pavel0009/PocketSlice", fontSize = 12.sp) }
+            if (state.pro.isPro) Text("✓ PocketSlice Pro unlocked. Thank you!", fontSize = 12.sp, color = BambuColors.Green)
+            else TextButton(onClick = { vm.showUpgrade(null) }) { Text("Get PocketSlice Pro", fontSize = 12.sp) }
         }
     }
 }
@@ -214,6 +217,10 @@ private fun CameraView(state: UiState, vm: AppViewModel) {
     val model = state.activePrinter?.model ?: state.machine?.model.orEmpty()
     if (model.isNotEmpty() && !com.pavel.pocketslice.printer.SetupGuides.hasInAppCamera(model)) {
         Text("Live camera for the $model isn't supported in the app yet.", fontSize = 12.sp, color = BambuColors.TextDim)
+        return
+    }
+    if (!state.pro.isPro) {
+        ProLockedRow("Live camera from the printer") { vm.showUpgrade("Live camera") }
         return
     }
     var on by remember { mutableStateOf(false) }

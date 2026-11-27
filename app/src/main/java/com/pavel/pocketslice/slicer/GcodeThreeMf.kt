@@ -19,7 +19,12 @@ object GcodeThreeMf {
         val filamentType: String,
         val filamentColor: String,
         val filamentMeters: String?,
+        /** Every filament on the plate when printing in several colours (AMS); empty = just the one above. */
+        val filaments: List<FilamentUse> = emptyList(),
+        val supportUsed: Boolean = false,
     )
+
+    data class FilamentUse(val type: String, val color: String, val meters: String, val grams: String)
 
     fun write(gcode: File, out: File, info: PlateInfo, thumbnailPng: ByteArray? = null) {
         val md5 = md5Hex(gcode)
@@ -63,6 +68,13 @@ object GcodeThreeMf {
         return if (total > 0) total else null
     }
 
+    private fun filamentLines(i: PlateInfo): String =
+        if (i.filaments.isEmpty())
+            """    <filament id="1" type="${i.filamentType}" color="${i.filamentColor}" used_m="${i.filamentMeters ?: "0"}" used_g="${i.weightGrams ?: "0"}"/>"""
+        else i.filaments.mapIndexed { k, f ->
+            """    <filament id="${k + 1}" type="${f.type}" color="${f.color}" used_m="${f.meters}" used_g="${f.grams}"/>"""
+        }.joinToString("\n")
+
     private fun sliceInfo(i: PlateInfo) = """<?xml version="1.0" encoding="UTF-8"?>
 <config>
   <header>
@@ -76,8 +88,8 @@ object GcodeThreeMf {
     <metadata key="prediction" value="${i.predictionSeconds ?: 0}"/>
     <metadata key="weight" value="${i.weightGrams ?: "0"}"/>
     <metadata key="outside" value="false"/>
-    <metadata key="support_used" value="false"/>
-    <filament id="1" type="${i.filamentType}" color="${i.filamentColor}" used_m="${i.filamentMeters ?: "0"}" used_g="${i.weightGrams ?: "0"}"/>
+    <metadata key="support_used" value="${i.supportUsed}"/>
+${filamentLines(i)}
   </plate>
 </config>
 """

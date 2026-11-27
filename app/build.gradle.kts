@@ -61,6 +61,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         jniLibs {
@@ -88,5 +89,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // MQTT client for printer control (pure Java, works on Android with a custom SSLSocketFactory)
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
+    // Google Play Billing: one-time "PocketSlice Pro" unlock (v8 is accepted by Play until Aug 2027)
+    implementation("com.android.billingclient:billing-ktx:8.3.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

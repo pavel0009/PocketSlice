@@ -17,6 +17,11 @@ object SetupGuides {
         val m = model.lowercase()
         return when {
             vendor == "BBL" -> listOf(ConnType.BAMBU_LAN, ConnType.FILE_ONLY)
+            vendor == "Elegoo" && m.contains("centauri") -> listOf(ConnType.FILE_ONLY)
+            vendor == "Anycubic" && gcodeFlavor.equals("klipper", true) -> listOf(ConnType.FILE_ONLY, ConnType.MOONRAKER)
+            vendor == "Custom" || vendor == "DIY" -> if (gcodeFlavor.equals("klipper", true))
+                listOf(ConnType.MOONRAKER, ConnType.OCTOPRINT, ConnType.PRUSALINK, ConnType.FILE_ONLY)
+                else listOf(ConnType.OCTOPRINT, ConnType.PRUSALINK, ConnType.MOONRAKER, ConnType.FILE_ONLY)
             vendor == "Prusa" -> listOf(ConnType.PRUSALINK, ConnType.OCTOPRINT, ConnType.FILE_ONLY)
             vendor == "Anker" -> listOf(ConnType.FILE_ONLY)
             isKlipper(vendor, m, gcodeFlavor) -> listOf(ConnType.MOONRAKER, ConnType.FILE_ONLY)
@@ -27,7 +32,8 @@ object SetupGuides {
 
     private fun isKlipper(vendor: String, m: String, flavor: String): Boolean =
         flavor.equals("klipper", true) || vendor == "Voron" ||
-            (vendor == "Creality" && (m.contains("k1") || m.contains("ender-3 v3"))) ||
+            (vendor == "Creality" && (m.contains("k1") || m.contains("k2") || m.endsWith(" hi") || m.contains("cr-10 se") ||
+                (m.contains("ender-3 v3") && !m.contains("v3 se")))) ||
             (vendor == "Elegoo" && m.contains("neptune 4")) ||
             (vendor == "Qidi" && (m.contains(" 3") || m.contains("q1") || m.contains(" 4"))) ||
             m.contains("klipper")
@@ -81,6 +87,11 @@ object SetupGuides {
                     "Moonraker + Fluidd/Mainsail with the community \"Creality Helper Script\" (search GitHub for Guilouz Creality-Helper-Script).",
                 "Check it works: open http://PRINTER_IP:4408 (Fluidd) or :4409 (Mainsail) in a browser.",
             )
+            vendor == "Anycubic" -> listOf(
+                "Stock Anycubic firmware doesn't offer Moonraker. Install the community Rinkhals firmware " +
+                    "(search GitHub for jbatonnet/Rinkhals), which adds Moonraker and Mainsail/Fluidd.",
+                "Check that http://PRINTER_IP opens Mainsail or Fluidd in a browser.",
+            )
             vendor == "Elegoo" -> listOf(
                 "Connect the $model to Wi-Fi or Ethernet from its touch screen (Settings → Network).",
                 "The Neptune 4 series runs Klipper with Fluidd built in. Check that http://PRINTER_IP opens Fluidd in a browser.",
@@ -119,7 +130,7 @@ object SetupGuides {
     // ----------------------------------------------------------------- PrusaLink
 
     private fun prusaLink(model: String): Guide {
-        val mk3 = model.contains("MK3")
+        val mk3 = model.contains("MK3S")
         val steps = if (mk3) listOf(
             "The MK3S needs a Raspberry Pi Zero 2 W on its Einsy board running the PrusaLink image (help.prusa3d.com → PrusaLink for MK3).",
             "Open the PrusaLink web page on your computer and finish its wizard. Note the username and password it creates.",
@@ -139,14 +150,20 @@ object SetupGuides {
     // ----------------------------------------------------------------- file only
 
     private fun fileOnly(vendor: String, model: String): Guide {
-        val why = when (vendor) {
-            "Anker" -> "AnkerMake printers have no open local network API, so PocketSlice can't send to them directly."
-            "BBL" -> "Use this if you don't want to give PocketSlice network access to the printer."
+        val why = when {
+            vendor == "Elegoo" && model.contains("Centauri", true) ->
+                "The $model uses Elegoo's own network protocol (SDCP), which PocketSlice can't send to yet. Direct sending is planned."
+            vendor == "Anycubic" && Regex("Kobra (2|3|S1)").containsMatchIn(model) ->
+                "The $model has no open local network API with its stock firmware. If you've installed the " +
+                    "community Rinkhals firmware, choose Klipper / Moonraker instead."
+            vendor == "Anycubic" -> "The $model has no network printing, so the file goes on an SD card or USB stick."
+            vendor == "Anker" -> "AnkerMake printers have no open local network API, so PocketSlice can't send to them directly."
+            vendor == "BBL" -> "Use this if you don't want to give PocketSlice network access to the printer."
             else -> "Use this if the printer isn't networked."
         }
         val media = when (vendor) {
             "BBL" -> "microSD card"
-            "Prusa" -> "USB drive (MINI) or SD card (MK3S)"
+            "Prusa" -> "USB drive (MK4, CORE One, XL, MINI) or SD card (MK3S)"
             else -> "SD card or USB stick (whichever your printer reads)"
         }
         val ext = if (vendor == "BBL") ".gcode.3mf" else ".gcode"

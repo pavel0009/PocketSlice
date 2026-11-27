@@ -25,6 +25,8 @@ object NativeSlicer {
     /**
      * Slices the given binary STLs (one per object) with their column-major 4x4 transforms
      * (16 floats per object, bed coordinates in mm) and writes plain G-code to [outGcode].
+     * [paintPaths]: per object, a painted-support file or "" (see PlateObject.writePaint).
+     * [extruders]: per object, its 1-based filament. [filamentJsons]: one preset per filament.
      * @return null on success, or an error message.
      */
     fun slice(
@@ -32,14 +34,17 @@ object NativeSlicer {
         tempDir: String,
         stlPaths: Array<String>,
         transforms: FloatArray,
+        paintPaths: Array<String>,
+        extruders: IntArray,
         machineJson: String,
         processJson: String,
-        filamentJson: String,
+        filamentJsons: Array<String>,
         outGcode: String,
         listener: ProgressListener,
     ): String? {
         if (!loaded) return "Native library not loaded"
-        return nativeSlice(resourcesDir, tempDir, stlPaths, transforms, machineJson, processJson, filamentJson, outGcode, listener)
+        return nativeSlice(resourcesDir, tempDir, stlPaths, transforms, paintPaths, extruders,
+            machineJson, processJson, filamentJsons, outGcode, listener)
     }
 
     fun cancel() { if (loaded) nativeCancel() }
@@ -52,9 +57,11 @@ object NativeSlicer {
         tempDir: String,
         stlPaths: Array<String>,
         transforms: FloatArray,
+        paintPaths: Array<String>,
+        extruders: IntArray,
         machineJson: String,
         processJson: String,
-        filamentJson: String,
+        filamentJsons: Array<String>,
         outGcode: String,
         listener: ProgressListener,
     ): String?
