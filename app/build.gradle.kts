@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -16,7 +18,7 @@ val prebuiltEngine = file("src/main/jniLibs/arm64-v8a/libpocketslice.so").exists
 //   storePassword=...
 //   keyAlias=upload
 //   keyPassword=...
-val signingProps = java.util.Properties().apply {
+val signingProps = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
