@@ -349,8 +349,8 @@ fun ArrangePanel(state: UiState, vm: AppViewModel, onClose: () -> Unit, modifier
             NumberField(o.spacing, { v -> vm.setArrangeOptions(o.copy(spacing = v)) }, "mm", decimals = 1, valid = { it in 0f..50f })
         }
         Text(
-            if (o.allowRotation) "Each object is turned to its smallest footprint, then packed and centred on the plate."
-            else "Objects keep their rotation; they are packed tightly and centred on the plate.",
+            if (o.allowRotation) "Objects are packed by their real outline (shapes can nest into each other), turned in 90° steps when that fits better, and centred on the plate."
+            else "Objects keep their rotation; they are packed by their real outline and centred on the plate.",
             fontSize = 11.sp, color = BambuColors.TextDim,
         )
         androidx.compose.material3.Button(onClick = vm::arrange, enabled = state.objects.isNotEmpty(),

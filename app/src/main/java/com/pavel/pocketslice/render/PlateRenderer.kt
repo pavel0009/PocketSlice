@@ -17,9 +17,6 @@ import kotlin.math.sin
  * Draws the build plate, the objects on it (Prepare tab) or the sliced toolpaths (Preview tab).
  * All setters are thread-safe; GL work happens on the GL thread in onDrawFrame.
  */
-/** Lay-flat markers cover this fraction of each flat face (centred), leaving the model visible around them. */
-private const val FACE_MARK_SCALE = 0.6f
-
 class PlateRenderer : GLSurfaceView.Renderer {
 
     enum class Mode { PREPARE, PREVIEW }
@@ -313,8 +310,10 @@ class PlateRenderer : GLSurfaceView.Renderer {
         val out = ArrayList<Float>()
         var best = 0
         for ((index, f) in faces.withIndex()) {
+            // the face the model already stands on can't be tapped (it's under the model) and does nothing
+            if (isOnBed(mesh, f)) continue
             val before = out.size
-            roundedMarker(f, out)
+            faceHighlight(f, out)
             if (index == 0) best = (out.size - before) / 6
         }
         val data = out.toFloatArray()
@@ -322,61 +321,29 @@ class PlateRenderer : GLSurfaceView.Renderer {
         FaceOverlay(if (verts > 0) GlUtil.vbo(data) else 0, verts, best)
     }
 
+    /** True for a downward face at the very bottom of the mesh: the one the object is lying on now. */
+    private fun isOnBed(mesh: Mesh, f: Mesh.FlatFace): Boolean {
+        if (f.normal[2] > -0.98f) return false
+        val t = f.triangles
+        var i = 2
+        while (i < t.size) { if (t[i] > mesh.min[2] + 0.05f) return false; i += 3 }
+        return true
+    }
+
     /**
-     * A rounded-rectangle marker lying on a flat face: FACE_MARK_SCALE of the face's size,
-     * centred on it, corners rounded. Triangles (pos + normal) are appended to [out].
+     * Highlights the real flat region (its own triangles, lifted a hair off the surface), so what is
+     * coloured is exactly what can be tapped - a box-shaped marker would float over empty space on
+     * L-shaped or holed faces, where a tap hits nothing.
      */
-    private fun roundedMarker(f: Mesh.FlatFace, out: ArrayList<Float>) {
+    private fun faceHighlight(f: Mesh.FlatFace, out: ArrayList<Float>) {
         val n = f.normal
         val t = f.triangles
-        // in-plane axes: u along the face's longest edge, v = n x u
-        var ux = 0f; var uy = 0f; var uz = 0f; var longest = -1f
+        val lift = 0.05f
         var i = 0
         while (i < t.size) {
-            for (k in 0..2) {
-                val a = i + k * 3; val b = i + ((k + 1) % 3) * 3
-                val ex = t[b] - t[a]; val ey = t[b + 1] - t[a + 1]; val ez = t[b + 2] - t[a + 2]
-                val l = ex * ex + ey * ey + ez * ez
-                if (l > longest) { longest = l; ux = ex; uy = ey; uz = ez }
-            }
-            i += 9
-        }
-        val ul = kotlin.math.sqrt(longest)
-        if (ul < 1e-6f) return
-        ux /= ul; uy /= ul; uz /= ul
-        val vx = n[1] * uz - n[2] * uy; val vy = n[2] * ux - n[0] * uz; val vz = n[0] * uy - n[1] * ux
-        // face extent in (u, v)
-        var u0 = Float.MAX_VALUE; var u1 = -Float.MAX_VALUE; var v0 = Float.MAX_VALUE; var v1 = -Float.MAX_VALUE
-        var d = 0f
-        i = 0
-        while (i < t.size) {
-            val pu = t[i] * ux + t[i + 1] * uy + t[i + 2] * uz
-            val pv = t[i] * vx + t[i + 1] * vy + t[i + 2] * vz
-            u0 = minOf(u0, pu); u1 = maxOf(u1, pu); v0 = minOf(v0, pv); v1 = maxOf(v1, pv)
-            d += t[i] * n[0] + t[i + 1] * n[1] + t[i + 2] * n[2]
+            out.add(t[i] + n[0] * lift); out.add(t[i + 1] + n[1] * lift); out.add(t[i + 2] + n[2] * lift)
+            out.add(n[0]); out.add(n[1]); out.add(n[2])
             i += 3
-        }
-        d = d / (t.size / 3) + 0.05f          // plane offset, nudged outwards against z-fighting
-        val cu = (u0 + u1) / 2; val cv = (v0 + v1) / 2
-        val hw = (u1 - u0) / 2 * FACE_MARK_SCALE; val hh = (v1 - v0) / 2 * FACE_MARK_SCALE
-        val r = minOf(hw, hh) * 0.35f        // corner radius
-        fun point(pu: Float, pv: Float) = floatArrayOf(
-            ux * pu + vx * pv + n[0] * d, uy * pu + vy * pv + n[1] * d, uz * pu + vz * pv + n[2] * d)
-        // outline: 4 rounded corners, 8 segments each
-        val ring = ArrayList<FloatArray>()
-        val corners = listOf(
-            Triple(cu + hw - r, cv + hh - r, 0.0), Triple(cu - hw + r, cv + hh - r, 90.0),
-            Triple(cu - hw + r, cv - hh + r, 180.0), Triple(cu + hw - r, cv - hh + r, 270.0))
-        for ((ccu, ccv, start) in corners) {
-            for (sgm in 0..8) {
-                val a = Math.toRadians(start + sgm * 90.0 / 8)
-                ring.add(point(ccu + r * kotlin.math.cos(a).toFloat(), ccv + r * kotlin.math.sin(a).toFloat()))
-            }
-        }
-        val c = point(cu, cv)
-        for (k in ring.indices) {
-            val p1 = ring[k]; val p2 = ring[(k + 1) % ring.size]
-            for (p in listOf(c, p1, p2)) { out.add(p[0]); out.add(p[1]); out.add(p[2]); out.add(n[0]); out.add(n[1]); out.add(n[2]) }
         }
     }
 
@@ -774,14 +741,10 @@ class PlateRenderer : GLSurfaceView.Renderer {
     }
 
     fun isOutside(o: PlateObject): Boolean {
-        val r = o.footprintRadius()
-        // conservative check using the rotated bounding box corners
-        val hx = o.sizeX / 2; val hy = o.sizeY / 2
-        val a = Math.toRadians(o.rotZ.toDouble())
-        val ca = kotlin.math.abs(cos(a)).toFloat(); val sa = kotlin.math.abs(sin(a)).toFloat()
-        val ex = hx * ca + hy * sa
-        val ey = hx * sa + hy * ca
-        return r > 0 && (o.x - ex < 0 || o.y - ey < 0 || o.x + ex > bedW || o.y + ey > bedD)
+        // exact rotated outline, the same one auto-arrange packs with (0.05 mm tolerance for rounding)
+        val b = com.pavel.pocketslice.model.Arranger.worldBounds(o)
+        val e = 0.05f
+        return b[0] < -e || b[1] < -e || b[2] > bedW + e || b[3] > bedD + e
     }
 
     // ------------------------------------------------------------------ toolpaths

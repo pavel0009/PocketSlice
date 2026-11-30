@@ -374,7 +374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun primeTowerSpot(s: UiState, m: MachinePreset): Pair<Float, Float>? {
         val w = 40f; val d = 50f; val margin = 15f
-        val boxes = s.objects.map { o -> val (bw, bd) = o.footprintBox(); floatArrayOf(o.x - bw / 2, o.y - bd / 2, o.x + bw / 2, o.y + bd / 2) }
+        val boxes = s.objects.map { o -> com.pavel.pocketslice.model.Arranger.worldBounds(o) }
         val candidates = listOf(
             m.bedWidth - w - margin to m.bedDepth - d - margin, margin to m.bedDepth - d - margin,
             m.bedWidth - w - margin to margin, margin to margin,
@@ -812,12 +812,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (r.notFitting > 0) toast("${r.notFitting} object(s) don't fit on the plate - scale them down or remove some")
             else if (report) toast("Arranged ${r.placed.size} object(s)")
         }
-    }
-
-    private fun PlateObject.footprintBox(): Pair<Float, Float> {
-        val a = Math.toRadians(rotZ.toDouble())
-        val c = kotlin.math.abs(kotlin.math.cos(a)).toFloat(); val sn = kotlin.math.abs(kotlin.math.sin(a)).toFloat()
-        return (sizeX * c + sizeY * sn) to (sizeX * sn + sizeY * c)
     }
 
     // ------------------------------------------------------------------ slicing
